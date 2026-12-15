@@ -9,6 +9,7 @@ final class StatusBarController: NSObject {
     private var statusItem: NSStatusItem?
     private var menuHost: StatusMenuHost?
     private var menuBarAppearanceObservation: NSKeyValueObservation?
+    private var displayedWorkspace: WMController.StatusBarWorkspaceSummary?
 
     private let hiddenBarController: HiddenBarController
     private let settings: SettingsStore
@@ -227,13 +228,11 @@ final class StatusBarController: NSObject {
         let workspaceLabel = settings.statusBar.showWorkspaceName ? summary.map {
             settings.statusBar.useWorkspaceId ? $0.workspaceRawName : $0.workspaceLabel
         } : nil
-        let focusedAppName = settings.statusBar.showWorkspaceName && settings.statusBar.showAppNames
-            ? summary?.focusedAppName : nil
         button.setAccessibilityLabel("OmniWM")
         button.setAccessibilityValue(
             Self.statusButtonAccessibilityValue(
                 workspaceLabel: workspaceLabel,
-                focusedAppName: focusedAppName,
+                focusedAppName: summary?.focusedAppName,
                 isRecording: controller?.isTraceCaptureActive == true,
                 isSecureInputActive: controller?.isSecureInputIndicated == true,
                 layout: settings.statusBar.showLayout ? summary?.layout : nil
@@ -242,13 +241,17 @@ final class StatusBarController: NSObject {
         button.setAccessibilityHelp("Press to open OmniWM controls.")
     }
 
-    func refreshWorkspaces() {
+    func refreshWorkspaces(onlyIfWorkspaceChanged: Bool = false) {
         guard let button = statusButton else { return }
 
         let controller = controller
         let summary = settings.statusBar.showWorkspaceName || settings.statusBar.showLayout
             ? controller?.activeStatusBarWorkspaceSummary()
             : nil
+        if onlyIfWorkspaceChanged, displayedWorkspace == summary {
+            return
+        }
+        displayedWorkspace = summary
         let modeTitle = Self.keyboardModeTitle(
             controller?.keyboardModeKind ?? .normal,
             name: controller?.keyboardModeName
@@ -265,11 +268,9 @@ final class StatusBarController: NSObject {
 
         let workspaceLabel = settings.statusBar.showWorkspaceName
             ? (settings.statusBar.useWorkspaceId ? summary.workspaceRawName : summary.workspaceLabel) : nil
-        let focusedAppName = settings.statusBar.showWorkspaceName && settings.statusBar.showAppNames
-            ? summary.focusedAppName : nil
         let title = Self.statusButtonTitle(
             workspaceLabel: workspaceLabel,
-            focusedAppName: focusedAppName,
+            focusedAppName: summary.focusedAppName,
             modeTitle: modeTitle
         )
         button.title = title
@@ -322,6 +323,7 @@ extension StatusBarController {
 
     private func removeStatusItem() {
         menuBarAppearanceObservation = nil
+        displayedWorkspace = nil
         guard let item = statusItem else { return }
         NSStatusBar.system.removeStatusItem(item)
         statusItem = nil
