@@ -209,6 +209,7 @@ final class TabRailInteractionTests: XCTestCase {
         defer { manager.removeAll() }
         let visibleFrame = try XCTUnwrap(NSScreen.main).visibleFrame
         let tileFrame = CGRect(x: visibleFrame.minX + 100, y: visibleFrame.minY + 100, width: 400, height: 300)
+            .offsetBy(dx: 0.25, dy: 0.5)
         var info = replacing(makeInfo(count: 2), tileFrame: tileFrame)
         manager.updateRails([info])
         let window = try XCTUnwrap(manager.existingWindow(for: info.key) as? TabRailWindow)
