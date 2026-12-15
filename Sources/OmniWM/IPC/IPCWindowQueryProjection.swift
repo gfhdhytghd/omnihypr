@@ -62,6 +62,29 @@ struct IPCWindowQueryProjection {
     }
 
     private func matchingWindows() -> [Match] {
+        let manager = controller.workspaceManager
+        if selectors.window != nil || selectors.focused == true {
+            guard let entry = selectedWindow(),
+                  let workspace = manager.descriptor(for: entry.workspaceId)
+            else { return [] }
+            return matchingWindows(in: [workspace], only: entry)
+        }
+        return matchingWindows(in: IPCQuerySelection.orderedWorkspaces(controller: controller))
+    }
+
+    private func selectedWindow() -> WindowState? {
+        if let selector = selectors.window {
+            guard case let .valid(pid, windowId) = IPCWindowOpaqueID.validate(
+                selector, expectingSessionToken: sessionToken
+            ) else { return nil }
+            let token = WindowToken(pid: pid, windowId: windowId)
+            guard selectors.focused != true || focusedToken == token else { return nil }
+            return controller.workspaceManager.entry(for: token)
+        }
+        return focusedToken.flatMap { controller.workspaceManager.entry(for: $0) }
+    }
+
+    private func matchingWindows(in workspaces: [WorkspaceDescriptor], only selected: WindowState? = nil) -> [Match] {
         let includesColumnIndex = IPCQuerySelection.include("column-index", in: fields)
         let includesFocusRank = IPCQuerySelection.include("focus-rank", in: fields)
         let includesVisibility = IPCQuerySelection.include("is-visible", in: fields)
@@ -72,32 +95,37 @@ struct IPCWindowQueryProjection {
         if includesFocusRank || sort == .mru {
             controller.workspaceManager.indexWindowFocusRanks(into: &focusRanks)
         }
-        let matches = IPCQuerySelection.orderedWorkspaces(controller: controller).flatMap { workspace in
-            let topology = controller.workspaceManager.layoutTopology(for: workspace.id)
+        var matches: [Match] = []
+        let includesFullscreen = IPCQuerySelection.include("is-fullscreen", in: fields)
+        for workspace in workspaces {
+            guard IPCQuerySelection.matchesWorkspace(workspace, selectors: selectors, controller: controller)
+            else { continue }
             let workspaceShown = needsVisibility && visibleWorkspaceIds.contains(workspace.id)
-            let columnIndexByToken = includesColumnIndex
-                ? controller.niriLayoutHandler.columnSummary(for: workspace.id)?.columnIndexByToken
-                : nil
-            return WorkspaceEntryOrdering.orderedEntries(
+            if selectors.visible == true, !workspaceShown { continue }
+            let topology = selected == nil || includesFullscreen
+                ? controller.workspaceManager.layoutTopology(for: workspace.id) : LayoutTopology()
+            let columnIndexByToken = includesColumnIndex ? columnIndices(in: workspace.id) : nil
+            let entries = selected.map { [$0] } ?? WorkspaceEntryOrdering.orderedEntries(
                 controller.workspaceManager.entries(in: workspace.id),
                 topology: topology
             )
-            .compactMap { entry -> Match? in
-                guard matchesNonVisibilitySelectors(entry) else { return nil }
+            for entry in entries {
+                guard matchesNonVisibilitySelectors(entry) else { continue }
                 let isAppHidden = (needsVisibility || includesAppHidden)
                     && controller.workspaceManager.isAppHidden(pid: entry.pid)
                 let isVisible = needsVisibility
                     && entry.isModelVisible(workspaceShown: workspaceShown, appHidden: isAppHidden)
                     && (windowOrderedInProvider(UInt32(entry.windowId)) ?? true)
-                guard selectors.visible != true || isVisible else { return nil }
-                return Match(
+                guard selectors.visible != true || isVisible else { continue }
+                if matches.isEmpty { matches.reserveCapacity(entries.count) }
+                matches.append(Match(
                     entry: entry,
-                    isFullscreen: topology.isFullscreen(entry.token),
+                    isFullscreen: includesFullscreen && topology.isFullscreen(entry.token),
                     isVisible: includesVisibility ? isVisible : nil,
                     isAppHidden: includesAppHidden ? isAppHidden : nil,
                     columnIndex: columnIndexByToken?[entry.token],
                     focusRank: focusRanks[entry.token]
-                )
+                ))
             }
         }
 
@@ -163,40 +191,14 @@ struct IPCWindowQueryProjection {
         return match.entry.target == .steamUpdater ? match.entry.observedState.frame : nil
     }
 
+    private func columnIndices(in workspaceId: WorkspaceDescriptor.ID) -> [WindowToken: Int]? {
+        guard let engine = controller.niriEngine,
+              controller.workspaceManager.activeLayoutKind(for: workspaceId) == .niri
+        else { return nil }
+        return NiriColumnSummary.columnIndices(in: engine.projectedColumns(in: workspaceId))
+    }
+
     private func matchesNonVisibilitySelectors(_ entry: WindowState) -> Bool {
-        if let windowSelector = selectors.window {
-            switch IPCWindowOpaqueID.validate(windowSelector, expectingSessionToken: sessionToken) {
-            case let .valid(pid, windowId):
-                guard entry.pid == pid, entry.windowId == windowId else { return false }
-            case .stale,
-                 .invalid:
-                return false
-            }
-        }
-
-        if let workspaceSelector = selectors.workspace,
-           !IPCQuerySelection.matchesWorkspaceSelector(
-               workspaceId: entry.workspaceId,
-               candidate: workspaceSelector,
-               controller: controller
-           )
-        {
-            return false
-        }
-
-        if let displaySelector = selectors.display,
-           !IPCQuerySelection.matchesDisplaySelector(
-               monitor: controller.workspaceManager.monitor(for: entry.workspaceId),
-               candidate: displaySelector
-           )
-        {
-            return false
-        }
-
-        if selectors.focused == true, entry.token != focusedToken {
-            return false
-        }
-
         if selectors.floating == true, entry.mode != .floating {
             return false
         }
