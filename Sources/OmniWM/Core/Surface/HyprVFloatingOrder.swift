@@ -14,18 +14,17 @@ final class HyprVFloatingOrder {
     static let shared = HyprVFloatingOrder()
     private var pending: Task<Void, Never>?
     private var verifyTask: Task<Void, Never>?
-    private var lastRepair: TimeInterval = -.infinity
     private var attempted: Set<Move> = []
 
     func refresh(_ controller: WMController, retry: Bool = false) {
         guard HyprVEnabled() else { return }
         if retry {
             attempted.removeAll()
-            verifyTask?.cancel()
-            verifyTask = Task { @MainActor [weak controller] in
-                do { try await Task.sleep(for: .milliseconds(65)) } catch { return }
-                if let controller { self.repairNativeRaise(controller) }
-            }
+            if controller.workspaceManager.visibleWorkspaceIds().contains(where: {
+                controller.workspaceManager.floatingEntries(in: $0).contains(where: {
+                    controller.workspaceManager.isFloatingWindowDisplayable($0)
+                })
+            }) { verify(controller) }
         }
         guard pending == nil else { return }
         pending = Task { @MainActor [weak controller] in
@@ -45,59 +44,44 @@ final class HyprVFloatingOrder {
         attempted.removeAll()
     }
 
-    // A native click can bring an entire app above other apps even when the
-    // WindowServer transaction and AXRaise both returned success. Only repair
-    // a confirmed inversion, after release, in the still-focused workspace.
-    private func repairNativeRaise(_ controller: WMController) {
-        let manager = controller.workspaceManager
-        let now = ProcessInfo.processInfo.systemUptime
-        guard now - lastRepair > 0.35,
-              controller.isEnabled, !controller.isLockScreenActive, !controller.isSystemModalFocusActive,
-              controller.automationRefusal == nil, !controller.isOverviewOpen(),
-              !controller.layoutRefreshController.workspaceSwipe.hasPresentation,
-              NSEvent.pressedMouseButtons == 0,
-              let token = manager.nativeManagedFocusToken,
-              let tile = manager.entry(for: token), tile.mode == .tiling,
-              let reference = tile.axRef, controller.isManagedWindowDisplayable(tile),
-              manager.visibleWorkspaceIds().contains(tile.workspaceId),
-              NSWorkspace.shared.frontmostApplication?.processIdentifier == token.pid,
-              controller.canFocusWindow(pid: token.pid, windowId: token.windowId)
-        else { return }
-        let floats = manager.floatingEntries(in: tile.workspaceId).filter {
-            $0.pid != token.pid && $0.axRef != nil && manager.isFloatingWindowDisplayable($0)
-        }
-        guard !floats.isEmpty else { return }
-        let sky = SkyLight.shared
-        let ranks = sky.onScreenWindowRanksFrontToBack()
-        guard let info = sky.queryWindowInfo(windowIds: Set(ranks.keys)),
-              let id = UInt32(exactly: token.windowId), info[id]?.pid == token.pid,
-              !info.values.contains(where: { $0.parentId == id })
-        else { return }
-        let candidates = Set(floats.compactMap { entry -> UInt32? in
-            guard let wid = UInt32(exactly: entry.windowId), info[wid]?.pid == entry.pid,
-                  let rect = info[wid]?.frame, let target = info[id]?.frame, rect.intersects(target)
-            else { return nil }
-            return wid
-        })
-        let ordered = ranks.keys.sorted { ranks[$0]! < ranks[$1]! }.compactMap { info[$0] }
-        let moves = Self.plan(ordered: ordered, tiles: [id], floats: candidates)
-        guard !moves.isEmpty else { return }
-        lastRepair = now
-        HyprVVerifyOrder(nil)
-        // No asynchronous gap between fronting the covered batch and returning
-        // keyboard ownership. Never AXRaise the tile in the final handoff.
-        var changed = false
-        for move in moves.reversed() {
-            guard let entry = floats.first(where: { $0.windowId == Int(move.window) }) else { continue }
-            if controller.performWindowFronting(entry) { changed = true }
-        }
-        if changed {
-            controller.windowFocusOperations.focusSpecificWindow(token.pid, id, reference.element)
+    // Do not restart the deadline on every WindowServer notification. A
+    // transaction may itself produce notifications without changing ranks.
+    private func verify(_ controller: WMController) {
+        guard verifyTask == nil else { return }
+        verifyTask = Task { @MainActor [weak controller] in
+            for delay in [48, 98, 180, 260] {
+                do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
+                guard let controller else { break }
+                self.update(controller, checking: true)
+            }
+            self.verifyTask = nil
         }
     }
 
-    private func update(_ controller: WMController) {
-        guard controller.automationRefusal == nil, !controller.isLockScreenActive,
+    // Only repair actual overlap. An off-screen strip or an attached sheet
+    // must never cause an application activation.
+    nonisolated static func covered(
+        ordered: [WindowServerInfo], tiles: Set<UInt32>, floats: Set<UInt32>, bounds: CGRect
+    ) -> [UInt32] {
+        let parents = Set(ordered.map(\.parentId))
+        var blockers: [WindowServerInfo] = []
+        var result: [UInt32] = []
+        for item in ordered {
+            guard !item.hasModalTag, !item.hasParentWindow, !parents.contains(item.id),
+                  item.frame.intersects(bounds) else { continue }
+            if tiles.contains(item.id) {
+                blockers.append(item)
+            } else if floats.contains(item.id), blockers.contains(where: {
+                $0.level == item.level && !$0.frame.intersection(item.frame).intersection(bounds).isEmpty
+            }) {
+                result.append(item.id)
+            }
+        }
+        return result
+    }
+
+    private func update(_ controller: WMController, checking: Bool = false) {
+        guard controller.isEnabled, !controller.isOverviewOpen(), controller.automationRefusal == nil, !controller.isLockScreenActive,
               !controller.isSystemModalFocusActive,
               !controller.hasStartedServices || !controller.isFrontmostAppLockScreen(),
               !controller.layoutRefreshController.workspaceSwipe.hasPresentation else { return }
@@ -123,16 +107,26 @@ final class HyprVFloatingOrder {
         }
 
         let groups = workspaces.map { (matchingIDs($0.0), matchingIDs($0.1)) }
-        let moves = groups.flatMap { tiles, floats in
-            Self.plan(ordered: ordered, tiles: tiles, floats: floats)
+        let moves = groups.flatMap { tiles, floats -> [Move] in
+            guard let tile = tiles.first, let entry = manager.entry(forWindowId: Int(tile)),
+                  let monitor = manager.monitor(for: entry.workspaceId) else { return [] }
+            let bounds = ScreenCoordinateSpace.toWindowServer(rect: monitor.visibleFrame)
+            let obscured = Set(Self.covered(ordered: ordered, tiles: tiles, floats: floats, bounds: bounds))
+            return Self.plan(ordered: ordered, tiles: tiles, floats: obscured)
         }
         // Order notifications from our transaction can arrive even when WindowServer
         // rejects a move. Retry it on a new focus, activation or pointer event.
         attempted.formIntersection(moves)
-        let outstanding = moves.filter { !attempted.contains($0) }
+        let outstanding = checking ? moves : moves.filter { !attempted.contains($0) }
         guard !outstanding.isEmpty else { return }
+        if !checking { verify(controller) }
         let tiles = Set(outstanding.map(\.tile)).map { String($0) }.joined(separator: ",")
-        let floats = outstanding.map { String($0.window) }.joined(separator: ",")
+        // Spaceman separates raise_window from focus_window. Do not activate a
+        // background app or synthesize a key-window handoff for stacking.
+        let floats = outstanding.compactMap { move -> String? in
+            guard let pid = info[move.window]?.pid else { return nil }
+            return "\(move.window)=\(pid)"
+        }.joined(separator: ",")
         // A correctly stacked frontmost panel may own focus while another
         // float is covered. Include it for validation, never as a raise target.
         let eligible = Self.focusOwners(for: outstanding, groups: groups)

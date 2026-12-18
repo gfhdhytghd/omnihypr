@@ -268,6 +268,30 @@ final class WindowRelaunchRestoreTests: XCTestCase {
         XCTAssertEqual(fixture.engine?.containerSizingState(for: relaunched, in: fixture.second), Self.fullWidth)
     }
 
+    func testBootBadgeRecallWithAppRelaunchDisabled() throws {
+        let old = try RelaunchFixture()
+        _ = old.admit(pid: 900, windowId: 500, title: "(9) Inbox", to: old.second)
+        old.manager.flushPersistedWindowRestoreCatalogNow()
+        let next = try RelaunchFixture(
+            bootRestoreCatalog: old.controller.settings.loadPersistedWindowRestoreCatalog(),
+            restoresReopenedApps: false
+        )
+        let token = next.admit(pid: 902, windowId: 502, title: "[10] Inbox", to: next.first)
+        XCTAssertEqual(next.manager.workspace(for: token), next.second)
+    }
+
+    func testUnreadBadgeChangeRecallsOnlyAnUnambiguousWindow() throws {
+        for other in ["Beta", "(7) Alpha"] {
+            let fixture = try RelaunchFixture()
+            _ = fixture.admit(pid: 921, windowId: 521, title: "(99+) Alpha", to: fixture.second)
+            _ = fixture.admit(pid: 921, windowId: 522, title: other, to: fixture.third)
+            fixture.controller.axEventHandler.handleAppTerminated(pid: 921)
+            let token = fixture.admit(pid: 922, windowId: 523, title: "[2] Alpha", to: fixture.first)
+            XCTAssertEqual(fixture.manager.workspace(for: token), other == "Beta" ? fixture.second : fixture.first)
+        }
+        XCTAssertEqual(PersistedRestorePlanner.recallTitle("(2026) Report (2)"), "(2026) Report (2)")
+    }
+
     func testTwoSavedWindowsOfTheSameKindWithoutATitleMatchAreNotRestored() throws {
         let fixture = try RelaunchFixture()
         let relaunched = fixture.relaunchAfterQuittingTwoWindows()

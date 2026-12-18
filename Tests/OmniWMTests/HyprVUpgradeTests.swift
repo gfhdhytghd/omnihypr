@@ -10,6 +10,9 @@ final class HyprVUpgradeTests: XCTestCase {
         XCTAssertEqual(saved.active, "5")
         XCTAssertEqual(saved.focus?.token, WindowToken(pid: 42, windowId: 64))
         XCTAssertTrue(saved.views.isEmpty)
+        XCTAssertTrue(saved.predatesHandoff(Date(timeIntervalSince1970: 10)))
+        XCTAssertFalse(saved.predatesHandoff(Date(timeIntervalSince1970: 13)))
+        XCTAssertFalse(saved.predatesHandoff(nil))
     }
 
     func testViewportRestoresOnlyWithMatchingColumnOrderAndDisplay() throws {

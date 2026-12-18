@@ -12,7 +12,9 @@ static BOOL hasModalChild(AXUIElementRef window) {
     }
     return NO;
 }
-static void raiseWithoutFocus(NSString *request) {
+#include <stdatomic.h>
+static atomic_ulong orderGeneration;
+static void raiseWithoutFocus(NSString *request, unsigned long ticket) {
     if (!AXIsProcessTrusted())
         return;
     NSArray *groups = [request componentsSeparatedByString:@":"];
@@ -20,7 +22,11 @@ static void raiseWithoutFocus(NSString *request) {
         return;
     NSSet *owners = [NSSet setWithArray:[groups[3] componentsSeparatedByString:@","]];
     NSSet *tiles = [NSSet setWithArray:[groups[1] componentsSeparatedByString:@","]];
-    NSSet *floats = [NSSet setWithArray:[groups[2] componentsSeparatedByString:@","]];
+    NSMutableDictionary *floats = [NSMutableDictionary dictionary];
+    for (NSString *pair in [groups[2] componentsSeparatedByString:@","]) {
+        NSArray *parts = [pair componentsSeparatedByString:@"="];
+        if (parts.count == 2) floats[parts[0]] = parts[1];
+    }
     NSArray *list =
         CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID));
     BOOL seen = NO;
@@ -31,7 +37,7 @@ static void raiseWithoutFocus(NSString *request) {
         NSString *num = [w[@"kCGWindowNumber"] stringValue];
         if ([tiles containsObject:num])
             seen = YES;
-        if (seen && [floats containsObject:num])
+        if (seen && [floats[num] intValue] == [w[@"kCGWindowOwnerPID"] intValue] && floats[num])
             [behind addObject:w];
     }
     NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
@@ -48,7 +54,7 @@ static void raiseWithoutFocus(NSString *request) {
         if ([attr((__bridge AXUIElementRef)child, kAXRoleAttribute) isEqual:@"AXSheet"]) return;
     for (NSDictionary *entry in behind.reverseObjectEnumerator) {
         pid_t pid = [entry[@"kCGWindowOwnerPID"] intValue];
-        if (pid == front.processIdentifier ||
+        if (ticket != atomic_load(&orderGeneration) ||
             NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier != front.processIdentifier)
             continue;
         AXUIElementRef app = AXUIElementCreateApplication(pid);
@@ -62,7 +68,9 @@ static void raiseWithoutFocus(NSString *request) {
                 wid != [entry[@"kCGWindowNumber"] unsignedIntValue])
                 continue;
             AXUIElementSetMessagingTimeout(el, .1);
-            if (!hasModalChild(el)) {
+            if (!hasModalChild(el) && ticket == atomic_load(&orderGeneration) &&
+                NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier == front.processIdentifier &&
+                !NSEvent.pressedMouseButtons) {
                 AXError result = AXUIElementPerformAction(el, kAXRaiseAction);
                 if (result != kAXErrorSuccess) NSLog(@"HyprV raise %u: %d", wid, result);
             }
@@ -76,18 +84,13 @@ static void refreshFloatingOrder(void) {
 // Re-read the actual order on the worker. A submitted WindowServer transaction
 // can succeed without changing the relative order of another process's windows.
 void HyprVVerifyOrder(const char *request) {
-    static NSUInteger generation;
     static dispatch_queue_t queue;
     if (!queue) queue = dispatch_queue_create("app.hyprv.verify-order", DISPATCH_QUEUE_SERIAL);
-    NSUInteger ticket = ++generation;
+    unsigned long ticket = atomic_fetch_add(&orderGeneration, 1) + 1;
     if (!request) return;
     NSString *key = @(request);
-    // Native activation may reorder windows again after the first click.
-    // Re-read actual ranks on each pass. A settled order costs no AX calls.
-    for (NSNumber *delay in @[@0, @0.085, @0.22]) {
-        later(delay.doubleValue, ^{
-            if (ticket != generation) return;
-            dispatch_async(queue, ^{ @autoreleasepool { raiseWithoutFocus(key); } });
-        });
-    }
+    // Swift owns the bounded retries. Discard superseded work even if an AX read stalled.
+    dispatch_async(queue, ^{ @autoreleasepool {
+        if (ticket == atomic_load(&orderGeneration)) raiseWithoutFocus(key, ticket);
+    } });
 }

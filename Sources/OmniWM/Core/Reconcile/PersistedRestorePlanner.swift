@@ -5,6 +5,17 @@ import CoreGraphics
 import Foundation
 
 enum PersistedRestorePlanner {
+    // Adapted from Spaceman src/window/memory/fuzzy.rs (MIT).
+    // Only strip leading unread badges. Keep years, suffixes and document numbers.
+    static func recallTitle(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let cleaned = raw.replacingOccurrences(
+            of: #"^\s*(?:\([0-9]{1,3}\+?\)|\[[0-9]{1,3}\+?\])\s*"#,
+            with: "", options: .regularExpression
+        ).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return cleaned.isEmpty ? nil : cleaned
+    }
+
     struct Input {
         let token: WindowToken
         let metadata: ManagedReplacementMetadata
@@ -127,6 +138,20 @@ enum PersistedRestorePlanner {
                 matchCount += 1
             }
         }
+        // At boot the app-relaunch preference may be off. Allow a changed
+        // unread counter only after exact identity and title matches failed.
+        if !hasHardMatch, matchCount == 0, let normalized = recallTitle(title) {
+            for index in span.indices where span[index].key.baseKey == baseKey {
+                let key = PersistedWindowRestoreConsumptionKey(entry: span[index])
+                guard !input.consumedEntries.contains(key), !input.supersededEntries.contains(key),
+                      !input.titleReservedEntries.contains(key),
+                      let previous = span[index].key.title, previous != title,
+                      recallTitle(previous) == normalized,
+                      previous != normalized || title != normalized else { continue }
+                match = index
+                matchCount += 1
+            }
+        }
         guard matchCount == 1, let match else { return nil }
         return (match, hasHardMatch)
     }
@@ -142,6 +167,9 @@ enum PersistedRestorePlanner {
         let bootCount = bootEntries.count
         var titleMatch: Int?
         var titleMatchCount = 0
+        let normalized = recallTitle(title)
+        var badgeMatch: Int?
+        var badgeCount = 0
         var unreservedMatch: Int?
         var unreservedCount = 0
 
@@ -154,6 +182,11 @@ enum PersistedRestorePlanner {
             if entry.key.title != nil, entry.key.title == title {
                 titleMatch = index
                 titleMatchCount += 1
+            }
+            if let normalized, normalized == recallTitle(entry.key.title),
+               !input.titleReservedEntries.contains(key) {
+                badgeMatch = index
+                badgeCount += 1
             }
             if !input.titleReservedEntries.contains(key) {
                 unreservedMatch = index
@@ -168,7 +201,8 @@ enum PersistedRestorePlanner {
         for index in departedEntries.indices {
             consider(departedEntries[index], at: bootCount + index)
         }
-        let uniqueTitle = titleMatchCount == 1 ? titleMatch : nil
+        let uniqueTitle = titleMatchCount == 1 ? titleMatch
+            : (titleMatchCount == 0 && badgeCount == 1 ? badgeMatch : nil)
         guard let index = uniqueTitle ?? (unreservedCount == 1 ? unreservedMatch : nil),
               !hasBlockingSibling(baseKey, uniqueTitle == nil)
         else { return nil }

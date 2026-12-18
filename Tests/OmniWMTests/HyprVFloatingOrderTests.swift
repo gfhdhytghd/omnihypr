@@ -37,14 +37,38 @@ final class HyprVFloatingOrderTests: XCTestCase {
         )
     }
 
+    func testCoveredChecksEveryTileWhenAnotherFloatOwnsFocus() {
+        let bounds = CGRect(x: 0, y: 0, width: 1000, height: 800)
+        let rows = [window(1, frame: bounds), window(2, frame: bounds),
+                    window(3, frame: bounds), window(4, frame: bounds)]
+        XCTAssertEqual(HyprVFloatingOrder.covered(
+            ordered: rows, tiles: [2, 3], floats: [1, 4], bounds: bounds
+        ), [4])
+    }
+
+    func testCoveredSkipsParkedOnlyOverlapAndNativeChildren() {
+        let bounds = CGRect(x: 0, y: 0, width: 1000, height: 800)
+        let rows = [
+            window(2, frame: bounds.offsetBy(dx: 500, dy: 0)),
+            window(3, frame: bounds.offsetBy(dx: 1000, dy: 0)),
+            window(4, frame: bounds), window(5, parent: 4, frame: bounds),
+            window(6, level: 3, frame: bounds), window(7, modal: true, frame: bounds),
+            window(8, frame: bounds.offsetBy(dx: -500, dy: 0))
+        ]
+        XCTAssertTrue(HyprVFloatingOrder.covered(
+            ordered: rows, tiles: [2], floats: [3, 4, 5, 6, 7, 8], bounds: bounds
+        ).isEmpty)
+    }
+
     private func window(
         _ id: UInt32,
         level: Int32 = 0,
         parent: UInt32 = 0,
-        modal: Bool = false
+        modal: Bool = false,
+        frame: CGRect = .zero
     ) -> WindowServerInfo {
         WindowServerInfo(
-            id: id, pid: 100, level: level, frame: .zero,
+            id: id, pid: 100, level: level, frame: frame,
             tags: modal ? 0x8000_0000 : 0, parentId: parent
         )
     }

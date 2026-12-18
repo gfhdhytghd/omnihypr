@@ -26,6 +26,12 @@ struct HyprVUpgrade: Codable {
     let focus: Identity?
     var views: [String: View]
 
+    // A reused process ID must not inherit a previous launch's keyboard focus.
+    func predatesHandoff(_ launched: Date?) -> Bool {
+        guard let launched else { return false }
+        return launched.timeIntervalSince1970 <= created
+    }
+
     static var url: URL {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/hyprv/upgrade.json")
     }
@@ -58,23 +64,29 @@ struct HyprVUpgrade: Codable {
 
     @MainActor static func resume(_ controller: WMController) {
         guard let saved = pending() else { return }
-        try? FileManager.default.removeItem(at: url)
         let actions = controller.userActionCount
         Task { @MainActor [weak controller] in
+            defer {
+                if pending()?.created == saved.created { try? FileManager.default.removeItem(at: url) }
+            }
+            let focus = saved.focus.flatMap { identity in
+                saved.predatesHandoff(NSRunningApplication(processIdentifier: identity.pid)?.launchDate)
+                    ? identity.token : nil
+            }
             // Wait for the initial AX scan. A user command always wins.
             for attempt in 0..<30 {
                 try? await Task.sleep(for: .milliseconds(100))
                 guard let controller, controller.userActionCount == actions else { return }
                 let manager = controller.workspaceManager
                 guard controller.hasStartedServices, let id = manager.workspaceId(named: saved.active) else { continue }
-                if let focus = saved.focus, manager.workspace(for: focus.token) != id, attempt < 29 { continue }
+                if let focus, manager.workspace(for: focus) != id, attempt < 29 { continue }
                 if attempt < 4 { continue }
                 if controller.activeWorkspace()?.id != id {
                     _ = controller.workspaceNavigationHandler.switchWorkspace(
                         rawWorkspaceID: saved.active, affectedWorkspaces: [id]
                     )
                 }
-                if let token = saved.focus?.token, manager.workspace(for: token) == id,
+                if let token = focus, manager.workspace(for: token) == id,
                    manager.nativeManagedFocusToken != token {
                     controller.focusWindow(token)
                 }
@@ -91,6 +103,9 @@ struct HyprVUpgrade: Codable {
                     let columns = engine.columns(in: id)
                     guard view.matches(columns.map { $0.windowNodes.map { Identity($0.token) } },
                                        on: monitor.visibleFrame) else { continue }
+                    let pids = Set(view.columns.flatMap { $0 }.map(\.pid))
+                    guard pids.allSatisfy({ saved.predatesHandoff(NSRunningApplication(processIdentifier: $0)?.launchDate) })
+                    else { remaining.removeValue(forKey: name); continue }
                     let selected = view.selected.flatMap { engine.findNode(for: $0.token, in: id) }
                     manager.withNiriViewportState(for: id) { state in
                         state.activeColumnIndex = view.index

@@ -46,9 +46,14 @@ func cancel() -> Never {
     fail("OmniWM did not quit cleanly. Keeping the existing app.")
 }
 guard app.terminate() else { cancel() }
-let deadline = Date().addingTimeInterval(12)
-while !app.isTerminated && Date() < deadline {
+// NSRunningApplication can lag the actual process exit in a CLI run loop.
+func exited() -> Bool {
+    if kill(app.processIdentifier, 0) == -1 && errno == ESRCH { return true }
+    return app.isTerminated && NSRunningApplication(processIdentifier: app.processIdentifier) == nil
+}
+let deadline = Date().addingTimeInterval(15)
+while !exited() && Date() < deadline {
     RunLoop.current.run(until: Date().addingTimeInterval(0.05))
 }
-guard app.isTerminated else { cancel() }
+guard exited() else { cancel() }
 print("restart")
