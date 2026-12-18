@@ -58,6 +58,10 @@ final class HyprVWorkspaceCorners {
         guard let monitor = manager.monitor(byId: id), let ws = manager.activeWorkspace(on: id),
               !controller.mouseEventHandler.isPointerDisplayShowingFullscreenSpace(at: bounds.center)
         else { hide(); return }
+        // Keep the source radii fixed through the preview and handoff.
+        if controller.layoutRefreshController.workspaceSwipe.flights[id] != nil,
+           panels.count == HyprVWorkspaceCorner.allCases.count,
+           panels.values.allSatisfy({ $0.isVisible }) { return }
         let gap = controller.innerGap(for: ws.id)
         let tile = controller.niriWorkingFrame(for: monitor).insetBy(dx: gap, dy: gap)
         let spacing = max(0, tile.minX - bounds.minX)
@@ -94,7 +98,9 @@ final class HyprVWorkspaceCorners {
     private func makePanel(_ corner: HyprVWorkspaceCorner) -> NSPanel {
         let panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
                             backing: .buffered, defer: false)
-        panel.level = .statusBar
+        // Swipe previews use screenSaver level and can reorder on every reveal.
+        panel.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1)
+        panel.animationBehavior = .none
         panel.backgroundColor = .clear
         panel.isOpaque = false
         panel.hasShadow = false

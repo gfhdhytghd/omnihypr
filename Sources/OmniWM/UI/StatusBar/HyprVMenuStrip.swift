@@ -81,7 +81,6 @@ private final class StripView: NSView {
         layer.add(slide, forKey: "slide")
     }
     var active = ""
-    var occupied: Set<String> = []
     var onToggle: (() -> Void)?
     var onMenu: ((String, CGPoint) -> Void)?
     var onSelect: ((String) -> Void)?
@@ -161,7 +160,7 @@ private final class StripView: NSView {
                     NSBezierPath(roundedRect: box, xRadius: box.height / 2, yRadius: box.height / 2).fill()
                 }
                 let color = selected ? NSColor(calibratedWhite: 0.14, alpha: 1)
-                    : NSColor.white.withAlphaComponent(occupied.contains(label) ? 1 : 0.60)
+                    : NSColor.white
                 let text = NSAttributedString(string: label, attributes: [
                     .font: NSFont.systemFont(ofSize: label.count > 2 ? 11 : 13, weight: .semibold),
                     .foregroundColor: color
@@ -309,19 +308,18 @@ final class HyprVMenuStrip {
         // Hold the previous frame until the AX read finishes, avoiding a flash
         // of the unstyled menu between the two presentations.
         if expanded, measurement != nil { return }
-        let workspaces = manager.workspaces(on: monitor)
+        let workspaces = manager.workspaces(on: monitor).filter { manager.isOccupied($0.id) }
         let info = HyprVStripLayout(area: area, count: workspaces.count, expanded: expanded)
         // When an app fills the notch shoulder, leave every native menu clickable.
-        guard !workspaces.isEmpty, info.step >= 22,
+        guard info.step >= 22,
               !expanded || info.fits(titles ?? [])
         else {
             if panel.isVisible { panel.orderOut(nil) }
             return
         }
         let labels = workspaces.map(\.name)
-        let occupied = Set(workspaces.filter { manager.windowCount(in: $0.id) > 0 }.map(\.name))
         if panel.frame != info.frame || strip.titles != (titles ?? []) || strip.layoutInfo?.expanded != expanded ||
-            strip.items != labels || strip.active != active.name || strip.occupied != occupied {
+            strip.items != labels || strip.active != active.name {
             if panel.isVisible, strip.layoutInfo?.expanded != expanded {
                 strip.transition(toMenu: expanded)
             }
@@ -329,7 +327,6 @@ final class HyprVMenuStrip {
             strip.layoutInfo = info
             strip.items = labels
             strip.active = active.name
-            strip.occupied = occupied
             panel.setFrame(info.frame, display: false)
             strip.frame = CGRect(origin: .zero, size: info.frame.size)
             strip.needsDisplay = true

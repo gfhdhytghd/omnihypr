@@ -22,6 +22,16 @@ final class WorkspaceSwipeEdgeBehaviorTests: XCTestCase {
         XCTAssertEqual(fixture.target(next: true, from: "2"), fixture.ids["3"])
     }
 
+    func testSparseIndicatorsKeepEmptySlotsReachableWithoutWrapping() throws {
+        let fixture = try makeFixture(.none, occupied: ["1", "3"])
+        let manager = fixture.controller.workspaceManager
+        let shown = manager.workspaces(on: fixture.monitorId).filter { manager.isOccupied($0.id) }
+        XCTAssertEqual(shown.map(\.name), ["1", "3"])
+        XCTAssertNil(fixture.target(next: false, from: "1", create: true))
+        XCTAssertEqual(fixture.target(next: true, from: "1"), fixture.ids["2"])
+        XCTAssertNil(fixture.target(next: true, from: "3", create: true))
+    }
+
     func testOnePastCreatesAWorkspaceOnlyWhenAsked() throws {
         let fixture = try makeFixture(.onePast, occupied: ["1", "2", "3"])
         let manager = fixture.controller.workspaceManager
