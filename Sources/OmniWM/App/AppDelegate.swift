@@ -289,6 +289,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         observeSettings(settings, controller: controller)
         statusBarController?.setup()
         if HyprVEnabled() { hyprVMenuStrip = HyprVMenuStrip(controller: controller) }
+        if HyprVEnabled() { HyprVUpgrade.resume(controller) }
         startIPC(settings: settings, controller: controller)
         updateCoordinator.startAutomaticChecks(alongside: controller.checkCommunityUpdates(runtimeState:))
 
@@ -572,6 +573,7 @@ extension AppDelegate {
                         return
                     }
                     CommunityWindowController.shared.cancelRecipeConfirmation()
+                    if HyprVEnabled() { HyprVUpgrade.prepare(controller) }
                     await controller.stopConfigScriptForQuit()
                     controller.serviceLifecycleManager.stopRestoringWindows(forQuit: true, completion: completion)
                 }

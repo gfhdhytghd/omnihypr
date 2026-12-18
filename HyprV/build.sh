@@ -70,6 +70,10 @@ if [[ ${1:-} == --install ]]; then
     staging=$(mktemp -d "$HOME/Applications/.hyprv-install.XXXXXXXX")
     ditto "$app" "$staging/new.app"
     codesign --verify --deep --strict "$staging/new.app"
+    restart=idle
+    if [[ -f "$HOME/.config/hyprv/integrated" && -d "$dest" ]]; then
+        restart=$(swift HyprV/prepare-upgrade.swift "$dest")
+    fi
     if [[ -d "$dest" ]]; then mv "$dest" "$staging/old.app"; fi
     if ! mv "$staging/new.app" "$dest"; then
         if [[ -d "$staging/old.app" ]]; then mv "$staging/old.app" "$dest"; fi
@@ -78,5 +82,8 @@ if [[ ${1:-} == --install ]]; then
     if [[ -d "$staging/old.app" ]]; then mv "$staging/old.app" "$stage/replaced.app"; fi
     rmdir "$staging"
     codesign --verify --deep --strict "$dest"
+    if [[ "$restart" == restart ]]; then
+        open -g "$dest"
+    fi
     echo "Installed $dest"
 fi
