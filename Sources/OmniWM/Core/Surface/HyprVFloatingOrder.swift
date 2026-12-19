@@ -37,10 +37,12 @@ final class HyprVFloatingOrder {
     // correct rank during the handoff must not rearm the same float.
     struct RepairGate {
         private var click: UInt32?
-        private var repaired: Set<UInt32> = []
+        private var repaired: [UInt32: TimeInterval] = [:]
+        private var sampleTime: TimeInterval = 0
         private var clearSince: TimeInterval?
 
         mutating func observe(click: UInt32, clear: Bool, now: TimeInterval) {
+            sampleTime = now
             if self.click != click {
                 self.click = click
                 repaired.removeAll()
@@ -53,11 +55,21 @@ final class HyprVFloatingOrder {
             } else { clearSince = nil }
         }
 
-        func allows(_ window: UInt32) -> Bool { !repaired.contains(window) }
-        mutating func record(_ windows: Set<UInt32>) { repaired.formUnion(windows) }
+        func allows(_ window: UInt32) -> Bool {
+            guard let first = repaired[window] else { return true }
+            return sampleTime - first >= 0.12
+        }
+        func isRetry(_ window: UInt32) -> Bool { repaired[window] != nil }
+        mutating func record(_ windows: Set<UInt32>) {
+            // Permit one delayed retry if WindowServer still shows an inversion.
+            for window in windows {
+                repaired[window] = repaired[window] == nil ? sampleTime : .infinity
+            }
+        }
     }
 
     private var gate = RepairGate()
+    private var restoringFocus = false
     private var lastHandoff = -TimeInterval.infinity
     private var attempted: Set<Move> = []
 
@@ -126,7 +138,7 @@ final class HyprVFloatingOrder {
     }
 
     private func update(_ controller: WMController, checking: Bool = false, watchdogPass: Bool = false) {
-        guard controller.isEnabled, !controller.isOverviewOpen(), controller.automationRefusal == nil, !controller.isLockScreenActive,
+        guard !restoringFocus, controller.isEnabled, !controller.isOverviewOpen(), controller.automationRefusal == nil, !controller.isLockScreenActive,
               !controller.isSystemModalFocusActive,
               !controller.hasStartedServices || !controller.isFrontmostAppLockScreen(),
               !controller.layoutRefreshController.workspaceSwipe.hasPresentation else { return }
@@ -258,19 +270,45 @@ final class HyprVFloatingOrder {
         guard !batch.isEmpty, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
               NSEvent.pressedMouseButtons == 0 else { return false }
         lastHandoff = now
-        gate.record(covered.intersection(candidates))
+        let retry = covered.contains(where: { gate.isRetry($0) })
+        let click = CGEventSource.counterForEventType(.combinedSessionState, eventType: .leftMouseDown)
         HyprVVerifyOrder(nil)
-        var changed = false
+        var raised = Set<UInt32>()
         for wid in batch {
             guard let entry = manager.entry(forWindowId: Int(wid)) else { continue }
-            if controller.performWindowFronting(entry) { changed = true }
+            if controller.performWindowFronting(entry) { raised.insert(wid) }
         }
-        if changed {
+        guard !raised.isEmpty else { return false }
+        gate.record(covered.intersection(raised))
+        if retry, let last = batch.last(where: { raised.contains($0) }),
+           let lastPID = manager.entry(forWindowId: Int(last))?.pid {
+            // Some apps apply AXRaise on their next run loop. Returning the
+            // keyboard immediately can cancel the raise. Yield only on retry.
+            restoringFocus = true
+            Task { @MainActor [weak controller] in
+                defer { self.restoringFocus = false }
+                try? await Task.sleep(for: .milliseconds(32))
+                guard let controller, controller.isEnabled, !controller.isLockScreenActive,
+                      !controller.isOverviewOpen(), !controller.isSystemModalFocusActive,
+                      !controller.layoutRefreshController.workspaceSwipe.hasPresentation,
+                      NSEvent.pressedMouseButtons == 0,
+                      CGEventSource.counterForEventType(.combinedSessionState, eventType: .leftMouseDown) == click,
+                      NSWorkspace.shared.frontmostApplication?.processIdentifier == lastPID,
+                      let current = controller.axEventHandler.focusedWindowToken(for: lastPID),
+                      current.windowId == Int(last),
+                      let entry = controller.workspaceManager.entry(for: token),
+                      controller.workspaceManager.visibleWorkspaceIds().contains(entry.workspaceId),
+                      let liveRef = entry.axRef,
+                      controller.canFocusWindow(pid: pid, windowId: token.windowId) else { return }
+                controller.windowFocusOperations.focusSpecificWindow(pid, id, liveRef.element)
+                if group.1.contains(id) { controller.windowFocusOperations.raiseWindow(liveRef.element) }
+            }
+        } else {
             // Return key ownership without AXRaise on the tile.
             controller.windowFocusOperations.focusSpecificWindow(pid, id, ref.element)
             if group.1.contains(id) { controller.windowFocusOperations.raiseWindow(ref.element) }
         }
-        return changed
+        return true
     }
 
     nonisolated static func focusOwners(
