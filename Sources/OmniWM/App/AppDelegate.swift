@@ -289,7 +289,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         observeSettings(settings, controller: controller)
         statusBarController?.setup()
         if HyprVEnabled() { hyprVMenuStrip = HyprVMenuStrip(controller: controller) }
-        if HyprVEnabled() { HyprVUpgrade.resume(controller) }
+        if HyprVEnabled() {
+            HyprVFloatingOrder.shared.start(controller)
+            HyprVUpgrade.resume(controller)
+        }
         startIPC(settings: settings, controller: controller)
         updateCoordinator.startAutomaticChecks(alongside: controller.checkCommunityUpdates(runtimeState:))
 

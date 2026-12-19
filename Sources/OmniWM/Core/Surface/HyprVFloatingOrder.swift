@@ -12,6 +12,25 @@ final class HyprVFloatingOrder {
     }
 
     static let shared = HyprVFloatingOrder()
+    private var watchdog: Task<Void, Never>?
+    private var persistentOverlap: Set<Move> = []
+    private var watchdogAttempts = 0
+
+    // Some apps reorder themselves after the last activation notification.
+    // Only sample WindowServer when a visible workspace actually mixes modes.
+    func start(_ controller: WMController) {
+        watchdog?.cancel()
+        watchdog = Task { @MainActor [weak controller] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+                guard let controller else { return }
+                guard verifyTask == nil, pending == nil, NSEvent.pressedMouseButtons == 0,
+                      controller.hasStartedServices, !controller.isLockScreenActive else { continue }
+                update(controller, checking: true, watchdogPass: true)
+            }
+        }
+    }
+
     private var pending: Task<Void, Never>?
     private var verifyTask: Task<Void, Never>?
     private var handoffs: [TimeInterval] = []
@@ -81,7 +100,7 @@ final class HyprVFloatingOrder {
         return result
     }
 
-    private func update(_ controller: WMController, checking: Bool = false) {
+    private func update(_ controller: WMController, checking: Bool = false, watchdogPass: Bool = false) {
         guard controller.isEnabled, !controller.isOverviewOpen(), controller.automationRefusal == nil, !controller.isLockScreenActive,
               !controller.isSystemModalFocusActive,
               !controller.hasStartedServices || !controller.isFrontmostAppLockScreen(),
@@ -93,7 +112,10 @@ final class HyprVFloatingOrder {
             let floats = manager.floatingEntries(in: id).filter { manager.isFloatingWindowDisplayable($0) }
             return tiles.isEmpty || floats.isEmpty ? nil : (tiles, floats)
         }
-        guard !workspaces.isEmpty else { return }
+        guard !workspaces.isEmpty else {
+            persistentOverlap.removeAll()
+            return
+        }
 
         let sky = SkyLight.shared
         let ranks = sky.onScreenWindowRanksFrontToBack()
@@ -117,6 +139,15 @@ final class HyprVFloatingOrder {
         }
         // Order notifications from our transaction can arrive even when WindowServer
         // rejects a move. Retry it on a new focus, activation or pointer event.
+        if watchdogPass {
+            let key = Set(moves)
+            if key != persistentOverlap {
+                persistentOverlap = key
+                watchdogAttempts = 0
+            }
+            guard !key.isEmpty, watchdogAttempts < 3 else { return }
+            watchdogAttempts += 1
+        }
         attempted.formIntersection(moves)
         let outstanding = checking ? moves : moves.filter { !attempted.contains($0) }
         guard !outstanding.isEmpty else { return }
@@ -169,7 +200,8 @@ final class HyprVFloatingOrder {
         handoffs.removeAll { now - $0 > 1 }
         guard handoffs.count < 3, now - (handoffs.last ?? -.infinity) > 0.24, NSEvent.pressedMouseButtons == 0,
               let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
-              let token = controller.axEventHandler.focusedWindowToken(for: pid),
+              let token = controller.axEventHandler.focusedWindowToken(for: pid)
+                  ?? manager.nativeManagedFocusToken, token.pid == pid,
               let id = UInt32(exactly: token.windowId),
               let group = groups.first(where: { $0.0.contains(id) || $0.1.contains(id) }),
               let owner = ordered.first(where: { $0.id == id && $0.pid == pid }),
