@@ -70,6 +70,34 @@ final class HyprVFloatingOrderTests: XCTestCase {
         ), [3])
     }
 
+    func testActivationFeedbackCannotRepeatHandoffUntilClickOrStableRecovery() {
+        var gate = HyprVFloatingOrder.RepairGate()
+        gate.observe(click: 1, clear: false, now: 0)
+        gate.record([1, 2])
+        gate.observe(click: 1, clear: true, now: 0.05)
+        gate.observe(click: 1, clear: false, now: 0.1)
+        gate.observe(click: 1, clear: false, now: 2)
+        XCTAssertFalse(gate.allows(1))
+        XCTAssertTrue(gate.allows(3))
+        gate.observe(click: 2, clear: false, now: 2.1)
+        XCTAssertTrue(gate.allows(1))
+        gate.record([1])
+        gate.observe(click: 2, clear: true, now: 2.2)
+        gate.observe(click: 2, clear: true, now: 2.7)
+        XCTAssertTrue(gate.allows(1))
+    }
+
+    func testRepairLeavesUnrelatedPanelsAloneAndPreservesOverlapChain() {
+        let frame = CGRect(x: 0, y: 0, width: 100, height: 100)
+        let rows = [window(1, frame: frame.offsetBy(dx: 300, dy: 0)),
+                    window(2, frame: frame.offsetBy(dx: 140, dy: 0)),
+                    window(3, frame: frame.offsetBy(dx: 70, dy: 0)),
+                    window(4, frame: frame), window(5, frame: frame)]
+        XCTAssertEqual(HyprVFloatingOrder.repairOrder(
+            ordered: rows, floats: [1, 2, 3, 5], covered: [5], owner: 4
+        ), [5, 3, 2])
+    }
+
     private func window(
         _ id: UInt32,
         level: Int32 = 0,

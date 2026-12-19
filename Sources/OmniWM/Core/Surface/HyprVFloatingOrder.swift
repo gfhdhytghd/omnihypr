@@ -33,13 +33,37 @@ final class HyprVFloatingOrder {
 
     private var pending: Task<Void, Never>?
     private var verifyTask: Task<Void, Never>?
-    private var handoffs: [TimeInterval] = []
+    // An activation we generate is not a new user action. Even a transient
+    // correct rank during the handoff must not rearm the same float.
+    struct RepairGate {
+        private var click: UInt32?
+        private var repaired: Set<UInt32> = []
+        private var clearSince: TimeInterval?
+
+        mutating func observe(click: UInt32, clear: Bool, now: TimeInterval) {
+            if self.click != click {
+                self.click = click
+                repaired.removeAll()
+                clearSince = nil
+            }
+            if clear {
+                if let since = clearSince {
+                    if now - since >= 0.4 { repaired.removeAll() }
+                } else { clearSince = now }
+            } else { clearSince = nil }
+        }
+
+        func allows(_ window: UInt32) -> Bool { !repaired.contains(window) }
+        mutating func record(_ windows: Set<UInt32>) { repaired.formUnion(windows) }
+    }
+
+    private var gate = RepairGate()
+    private var lastHandoff = -TimeInterval.infinity
     private var attempted: Set<Move> = []
 
     func refresh(_ controller: WMController, retry: Bool = false) {
         guard HyprVEnabled() else { return }
         if retry {
-            attempted.removeAll()
             if controller.workspaceManager.visibleWorkspaceIds().contains(where: {
                 controller.workspaceManager.floatingEntries(in: $0).contains(where: {
                     controller.workspaceManager.isFloatingWindowDisplayable($0)
@@ -62,6 +86,7 @@ final class HyprVFloatingOrder {
         pending?.cancel()
         pending = nil
         attempted.removeAll()
+        gate = RepairGate()
     }
 
     // Do not restart the deadline on every WindowServer notification. A
@@ -69,7 +94,7 @@ final class HyprVFloatingOrder {
     private func verify(_ controller: WMController) {
         guard verifyTask == nil else { return }
         verifyTask = Task { @MainActor [weak controller] in
-            for delay in [48, 98, 180, 260] {
+            for delay in [24, 40, 96, 240] {
                 do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
                 guard let controller else { break }
                 self.update(controller, checking: true)
@@ -113,6 +138,8 @@ final class HyprVFloatingOrder {
             return tiles.isEmpty || floats.isEmpty ? nil : (tiles, floats)
         }
         guard !workspaces.isEmpty else {
+            gate = RepairGate()
+            attempted.removeAll()
             persistentOverlap.removeAll()
             return
         }
@@ -139,6 +166,8 @@ final class HyprVFloatingOrder {
         }
         // Order notifications from our transaction can arrive even when WindowServer
         // rejects a move. Retry it on a new focus, activation or pointer event.
+        let click = CGEventSource.counterForEventType(.combinedSessionState, eventType: .leftMouseDown)
+        gate.observe(click: click, clear: moves.isEmpty, now: ProcessInfo.processInfo.systemUptime)
         if watchdogPass {
             let key = Set(moves)
             if key != persistentOverlap {
@@ -149,15 +178,19 @@ final class HyprVFloatingOrder {
             watchdogAttempts += 1
         }
         attempted.formIntersection(moves)
-        let outstanding = checking ? moves : moves.filter { !attempted.contains($0) }
+        let outstanding = checking ? moves : moves.filter { gate.allows($0.window) }
+        guard NSEvent.pressedMouseButtons == 0 else { return }
         guard !outstanding.isEmpty else { return }
         if !checking { verify(controller) }
         // AXRaise can report success while leaving the background app behind
         // the clicked tile. Only escalate a freshly observed overlap.
-        if checking, repairCoveredBatch(controller, moves: outstanding, groups: groups, ordered: ordered) {
+        // Mouse-up refreshes can arrive between scheduled checks. If the first
+        // pass already ran, recheck immediately instead of waiting out a timer.
+        if (checking || !attempted.isDisjoint(with: outstanding)), repairCoveredBatch(controller, moves: outstanding, groups: groups, ordered: ordered) {
             attempted.formUnion(outstanding)
             return
         }
+        guard checking || !attempted.isSuperset(of: outstanding) else { return }
         let tiles = Set(outstanding.map(\.tile)).map { String($0) }.joined(separator: ",")
         // First pass uses non-activating AXRaise and relative ordering.
         let floats = outstanding.compactMap { move -> String? in
@@ -184,11 +217,16 @@ final class HyprVFloatingOrder {
         let parents = Set(ordered.map(\.parentId))
         // Rebuild bottom-to-top, including floats that were already in front.
         // Otherwise lifting just the covered one reverses the user's float stack.
-        return ordered[...last].reversed().compactMap {
-            guard floats.contains($0.id), $0.id != owner, !$0.hasParentWindow,
-                  !$0.hasModalTag, !parents.contains($0.id) else { return nil }
-            return $0.id
+        var lifted: [WindowServerInfo] = []
+        for row in ordered[...last].reversed() {
+            guard floats.contains(row.id), row.id != owner, !row.hasParentWindow,
+                  !row.hasModalTag, !parents.contains(row.id) else { continue }
+            // Disjoint panels need no activation to preserve visual order.
+            if covered.contains(row.id) || lifted.contains(where: {
+                row.frame.isEmpty || $0.frame.isEmpty || !$0.frame.intersection(row.frame).isEmpty
+            }) { lifted.append(row) }
         }
+        return lifted.map(\.id)
     }
 
     private func repairCoveredBatch(
@@ -197,8 +235,7 @@ final class HyprVFloatingOrder {
     ) -> Bool {
         let now = ProcessInfo.processInfo.systemUptime
         let manager = controller.workspaceManager
-        handoffs.removeAll { now - $0 > 1 }
-        guard handoffs.count < 3, now - (handoffs.last ?? -.infinity) > 0.24, NSEvent.pressedMouseButtons == 0,
+        guard now - lastHandoff > 0.08, NSEvent.pressedMouseButtons == 0,
               let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
               let token = controller.axEventHandler.focusedWindowToken(for: pid)
                   ?? manager.nativeManagedFocusToken, token.pid == pid,
@@ -208,7 +245,7 @@ final class HyprVFloatingOrder {
               !owner.hasParentWindow, !owner.hasModalTag, !ordered.contains(where: { $0.parentId == id }),
               let ref = manager.entry(for: token)?.axRef,
               controller.canFocusWindow(pid: pid, windowId: token.windowId) else { return false }
-        let covered = Set(moves.map(\.window)).intersection(group.1)
+        let covered = Set(moves.map(\.window)).intersection(group.1).filter { gate.allows($0) }
         guard !covered.isEmpty else { return false }
         let candidates = Set(ordered.compactMap { row -> UInt32? in
             guard row.level == owner.level, group.1.contains(row.id),
@@ -220,7 +257,8 @@ final class HyprVFloatingOrder {
                                      covered: covered.intersection(candidates), owner: id)
         guard !batch.isEmpty, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
               NSEvent.pressedMouseButtons == 0 else { return false }
-        handoffs.append(now)
+        lastHandoff = now
+        gate.record(covered.intersection(candidates))
         HyprVVerifyOrder(nil)
         var changed = false
         for wid in batch {
