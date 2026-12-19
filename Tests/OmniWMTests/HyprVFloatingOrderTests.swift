@@ -60,6 +60,16 @@ final class HyprVFloatingOrderTests: XCTestCase {
         ).isEmpty)
     }
 
+    func testRepairPreservesUpperFloatAndDoesNotRaiseTile() {
+        let rows = [window(1), window(2), window(3), window(4), window(5, parent: 4)]
+        XCTAssertEqual(HyprVFloatingOrder.repairOrder(
+            ordered: rows, floats: [1, 3, 4, 5], covered: [3, 4], owner: 2
+        ), [3, 1])
+        XCTAssertEqual(HyprVFloatingOrder.repairOrder(
+            ordered: rows, floats: [1, 3], covered: [3], owner: 1
+        ), [3])
+    }
+
     private func window(
         _ id: UInt32,
         level: Int32 = 0,

@@ -3,6 +3,7 @@
 
 import AppKit
 import Foundation
+import HyprVInput
 
 extension WMController {
     func dispatchRetryRaise(for request: ManagedFocusRequest, refronting: Bool, allowsParkedWindow: Bool = false) {
@@ -11,6 +12,8 @@ extension WMController {
               let expectedWindow = entry.axRef,
               let handle = workspaceManager.handle(for: request.token),
               !isManagedWindowSuppressedByMacOS(request.token),
+              !HyprVEnabled() || entry.mode != .tiling ||
+                  shouldRaiseManagedFocus(request.origin, entry: entry, request: request),
               let job = intentLedger.beginDeferredRetryRaise(for: request)
         else { return }
         let handleIdentity = ObjectIdentifier(handle)

@@ -14,6 +14,7 @@ final class HyprVFloatingOrder {
     static let shared = HyprVFloatingOrder()
     private var pending: Task<Void, Never>?
     private var verifyTask: Task<Void, Never>?
+    private var handoffs: [TimeInterval] = []
     private var attempted: Set<Move> = []
 
     func refresh(_ controller: WMController, retry: Bool = false) {
@@ -120,9 +121,14 @@ final class HyprVFloatingOrder {
         let outstanding = checking ? moves : moves.filter { !attempted.contains($0) }
         guard !outstanding.isEmpty else { return }
         if !checking { verify(controller) }
+        // AXRaise can report success while leaving the background app behind
+        // the clicked tile. Only escalate a freshly observed overlap.
+        if checking, repairCoveredBatch(controller, moves: outstanding, groups: groups, ordered: ordered) {
+            attempted.formUnion(outstanding)
+            return
+        }
         let tiles = Set(outstanding.map(\.tile)).map { String($0) }.joined(separator: ",")
-        // Spaceman separates raise_window from focus_window. Do not activate a
-        // background app or synthesize a key-window handoff for stacking.
+        // First pass uses non-activating AXRaise and relative ordering.
         let floats = outstanding.compactMap { move -> String? in
             guard let pid = info[move.window]?.pid else { return nil }
             return "\(move.window)=\(pid)"
@@ -138,6 +144,63 @@ final class HyprVFloatingOrder {
                 sky.transactions.transactionOrderWindow(transaction, move.window, SkyLightWindowOrder.above.rawValue, move.tile)
             }
         }
+    }
+
+    nonisolated static func repairOrder(
+        ordered: [WindowServerInfo], floats: Set<UInt32>, covered: Set<UInt32>, owner: UInt32
+    ) -> [UInt32] {
+        guard let last = ordered.lastIndex(where: { covered.contains($0.id) }) else { return [] }
+        let parents = Set(ordered.map(\.parentId))
+        // Rebuild bottom-to-top, including floats that were already in front.
+        // Otherwise lifting just the covered one reverses the user's float stack.
+        return ordered[...last].reversed().compactMap {
+            guard floats.contains($0.id), $0.id != owner, !$0.hasParentWindow,
+                  !$0.hasModalTag, !parents.contains($0.id) else { return nil }
+            return $0.id
+        }
+    }
+
+    private func repairCoveredBatch(
+        _ controller: WMController, moves: [Move], groups: [(Set<UInt32>, Set<UInt32>)],
+        ordered: [WindowServerInfo]
+    ) -> Bool {
+        let now = ProcessInfo.processInfo.systemUptime
+        let manager = controller.workspaceManager
+        handoffs.removeAll { now - $0 > 1 }
+        guard handoffs.count < 3, now - (handoffs.last ?? -.infinity) > 0.24, NSEvent.pressedMouseButtons == 0,
+              let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+              let token = controller.axEventHandler.focusedWindowToken(for: pid),
+              let id = UInt32(exactly: token.windowId),
+              let group = groups.first(where: { $0.0.contains(id) || $0.1.contains(id) }),
+              let owner = ordered.first(where: { $0.id == id && $0.pid == pid }),
+              !owner.hasParentWindow, !owner.hasModalTag, !ordered.contains(where: { $0.parentId == id }),
+              let ref = manager.entry(for: token)?.axRef,
+              controller.canFocusWindow(pid: pid, windowId: token.windowId) else { return false }
+        let covered = Set(moves.map(\.window)).intersection(group.1)
+        guard !covered.isEmpty else { return false }
+        let candidates = Set(ordered.compactMap { row -> UInt32? in
+            guard row.level == owner.level, group.1.contains(row.id),
+                  let entry = manager.entry(forWindowId: Int(row.id)), entry.pid == row.pid,
+                  entry.axRef != nil, manager.isFloatingWindowDisplayable(entry) else { return nil }
+            return row.id
+        })
+        let batch = Self.repairOrder(ordered: ordered, floats: candidates,
+                                     covered: covered.intersection(candidates), owner: id)
+        guard !batch.isEmpty, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+              NSEvent.pressedMouseButtons == 0 else { return false }
+        handoffs.append(now)
+        HyprVVerifyOrder(nil)
+        var changed = false
+        for wid in batch {
+            guard let entry = manager.entry(forWindowId: Int(wid)) else { continue }
+            if controller.performWindowFronting(entry) { changed = true }
+        }
+        if changed {
+            // Return key ownership without AXRaise on the tile.
+            controller.windowFocusOperations.focusSpecificWindow(pid, id, ref.element)
+            if group.1.contains(id) { controller.windowFocusOperations.raiseWindow(ref.element) }
+        }
+        return changed
     }
 
     nonisolated static func focusOwners(
