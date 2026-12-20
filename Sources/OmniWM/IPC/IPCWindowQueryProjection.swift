@@ -137,7 +137,9 @@ struct IPCWindowQueryProjection {
         let entry = match.entry
         let manager = controller.workspaceManager
         let hosted = entry.target.hostedMetadata
-        let scratchpadIndex = manager.scratchpadIndex(for: entry.token)
+        let includesScratchpad = IPCQuerySelection.include("is-scratchpad", in: fields)
+        let includesIndex = IPCQuerySelection.include("scratchpad-index", in: fields)
+        let scratchpadIndex = includesScratchpad || includesIndex ? manager.scratchpadIndex(for: entry.token) : nil
 
         return IPCWindowQuerySnapshot(
             id: IPCQuerySelection.include("id", in: fields) ? IPCWindowOpaqueID.encode(
@@ -169,9 +171,8 @@ struct IPCWindowQueryProjection {
             isFullscreen: IPCQuerySelection.include("is-fullscreen", in: fields) ? match.isFullscreen : nil,
             isVisible: match.isVisible,
             isAppHidden: match.isAppHidden,
-            isScratchpad: IPCQuerySelection.include("is-scratchpad", in: fields) ? scratchpadIndex != nil : nil,
-            scratchpadIndex: IPCQuerySelection.include("scratchpad-index", in: fields) ? scratchpadIndex?
-                .rawValue : nil,
+            isScratchpad: includesScratchpad ? scratchpadIndex != nil : nil,
+            scratchpadIndex: includesIndex ? scratchpadIndex?.rawValue : nil,
             hiddenReason: IPCQuerySelection.include("hidden-reason", in: fields) ? manager
                 .hiddenState(for: entry.token).map { hiddenState in
                     IPCHiddenReason(

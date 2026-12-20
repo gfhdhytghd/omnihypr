@@ -671,6 +671,32 @@ extension FullyVisibleHoverFocusTests {
         }
     }
 
+    func testFocusedWindowMoveDuringHyprVScrollDefersHoverRecheck() throws {
+        try withFixture(hyprVEnabled: true) { fixture in
+            let controller = fixture.controller
+            let mouse = controller.mouseEventHandler
+            let handler = controller.niriLayoutHandler
+            let ws = fixture.workspaceId
+            let source = try XCTUnwrap(controller.workspaceManager.nativeManagedFocusToken)
+            let point = CGPoint(x: 800, y: 300)
+            controller.settings.focus.followsMouseOnlyFullyVisible = false
+            controller.currentMouseLocation = { point }
+            mouse.pressedMouseButtonsProvider = { 0 }
+            mouse.topmostWindowIdProvider = { _ in fixture.target.token.windowId }
+            handler.scrollAnimationByDisplay[fixture.monitor.displayId] = ws
+
+            mouse.dispatchMouseMoved(at: point, windowIdUnderPointer: source.windowId)
+            XCTAssertEqual(mouse.state.deferredHoverWorkspace, ws)
+            XCTAssertNil(mouse.state.hoverSettleTask)
+            XCTAssertTrue(fixture.recorder.tokens.isEmpty)
+
+            handler.scrollAnimationByDisplay.removeAll()
+            mouse.resumeHoverAfterScroll(in: ws)
+            XCTAssertNil(mouse.state.deferredHoverWorkspace)
+            XCTAssertEqual(fixture.recorder.tokens, [fixture.target.token])
+        }
+    }
+
     func testHyprVHoverAndKeyboardRevealFollowTheSameTrajectory() throws {
         let keyboard = try revealSamples(hover: false)
         let hover = try revealSamples(hover: true)

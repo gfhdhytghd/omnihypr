@@ -64,7 +64,7 @@ extension MouseEventHandler {
                let ws = workspaceIdForPointer(at: location)
             {
                 if controller.niriLayoutHandler.hasScrollAnimation(for: ws) {
-                    if HyprVEnabled() {
+                    if controller.niriEngine?.isHyprVEnabled() == true {
                         state.deferredHoverWorkspace = ws
                     }
                 } else {
@@ -87,7 +87,7 @@ extension MouseEventHandler {
             if let workspaceId = workspaceIdForPointer(at: location),
                controller.niriLayoutHandler.hasScrollAnimation(for: workspaceId)
             {
-                if HyprVEnabled() {
+                if controller.niriEngine?.isHyprVEnabled() == true {
                     state.deferredHoverWorkspace = workspaceId
                 }
             } else {
