@@ -58,6 +58,19 @@ extension MouseEventHandler {
            let focused = controller.workspaceManager.nativeManagedFocusToken,
            focused.windowId == windowIdUnderPointer, controller.workspaceManager.workspace(for: focused) != nil
         {
+            if controller.focusFollowsMouseEnabled,
+               !controller.settings.focus.lockModifier.isHeld(inRawFlags: modifiersRawValue),
+               !state.isMoving, !isTrackpadSwipeSessionActive,
+               let ws = workspaceIdForPointer(at: location)
+            {
+                if controller.niriLayoutHandler.hasScrollAnimation(for: ws) {
+                    if HyprVEnabled() {
+                        state.deferredHoverWorkspace = ws
+                    }
+                } else {
+                    scheduleHyprVHoverSettleIfNeeded(in: ws, controller: controller)
+                }
+            }
             resetHoveredEdgesIfNeeded()
             return
         }
@@ -79,23 +92,31 @@ extension MouseEventHandler {
                 }
             } else {
                 handleFocusFollowsMouse(at: location, windowIdUnderPointer: windowIdUnderPointer)
-                if controller.niriEngine?.isHyprVEnabled() == true,
-                   let ws = workspaceIdForPointer(at: location),
-                   !controller.niriLayoutHandler.hasScrollAnimation(for: ws) {
-                    // Keep the leading event immediate. A fast crossing may end with
-                    // a stale routed window and no further mouseMoved to correct it.
-                    let action = controller.userActionCount
-                    state.hoverSettleTask = Task { @MainActor [weak self] in
-                        do { try await Task.sleep(for: .milliseconds(48)) } catch { return }
-                        guard !Task.isCancelled else { return }
-                        self?.recheckStoppedPointer(in: ws, after: action)
-                    }
+                if let ws = workspaceIdForPointer(at: location) {
+                    scheduleHyprVHoverSettleIfNeeded(in: ws, controller: controller)
                 }
             }
         }
 
         guard !state.isResizing else { return }
         resetHoveredEdgesIfNeeded()
+    }
+
+    private func scheduleHyprVHoverSettleIfNeeded(
+        in workspaceId: WorkspaceDescriptor.ID,
+        controller: WMController
+    ) {
+        guard controller.niriEngine?.isHyprVEnabled() == true,
+              !controller.niriLayoutHandler.hasScrollAnimation(for: workspaceId)
+        else { return }
+        // Keep the leading event immediate. A fast crossing may end with
+        // a stale routed window and no further mouseMoved to correct it.
+        let action = controller.userActionCount
+        state.hoverSettleTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .milliseconds(48)) } catch { return }
+            guard !Task.isCancelled else { return }
+            self?.recheckStoppedPointer(in: workspaceId, after: action)
+        }
     }
 
     func resumeHoverAfterScroll(in workspaceId: WorkspaceDescriptor.ID) {
