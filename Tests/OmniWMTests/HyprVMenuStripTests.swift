@@ -151,4 +151,42 @@ final class HyprVMenuStripTests: XCTestCase {
             ["1"]
         )
     }
+
+    func testStatusSlotNormalizesTabbedSpeedReadoutsAndFiltersNarrowIconTitles() {
+        XCTAssertEqual(HyprVStatusSlot.formattedTitle("\t0\tKB/s"), "0 KB/s")
+        XCTAssertEqual(HyprVStatusSlot.formattedTitle("\t128\tKB/s"), "128 KB/s")
+        XCTAssertEqual(HyprVStatusSlot.formattedTitle("\t1.25\tGB/s"), "1.25 GB/s")
+        XCTAssertEqual(HyprVStatusSlot.formattedTitle("↑\t12\tKB/s\n↓\t34\tKB/s"), "↑ 12 KB/s\n↓ 34 KB/s")
+        XCTAssertEqual(HyprVStatusSlot.formattedTitle(" \t \n "), "")
+
+        let speedSlot = HyprVStatusSlot(
+            frame: CGRect(x: 1020, y: 4, width: 82, height: 25),
+            pid: 42,
+            identifier: "",
+            label: "",
+            value: "",
+            title: HyprVStatusSlot.formattedTitle("\t128\tKB/s")
+        )
+        XCTAssertEqual(speedSlot.displayText(forWidth: 82), "128 KB/s")
+
+        let narrowAppIcon = HyprVStatusSlot(
+            frame: CGRect(x: 1000, y: 4, width: 26, height: 25),
+            pid: 43,
+            identifier: "",
+            label: "",
+            value: "",
+            title: "Quantumult X Launch Helper"
+        )
+        XCTAssertNil(narrowAppIcon.displayText(forWidth: 26))
+
+        let shortTextSlot = HyprVStatusSlot(
+            frame: CGRect(x: 1000, y: 4, width: 30, height: 25),
+            pid: 44,
+            identifier: "",
+            label: "",
+            value: "",
+            title: "99%"
+        )
+        XCTAssertEqual(shortTextSlot.displayText(forWidth: 30), "99%")
+    }
 }

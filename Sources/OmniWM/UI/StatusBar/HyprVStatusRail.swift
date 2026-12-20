@@ -9,9 +9,35 @@ struct HyprVStatusSlot: Equatable, Sendable {
     let identifier: String
     let label: String
     let value: String
+    let title: String
+
+    init(frame: CGRect, pid: pid_t, identifier: String, label: String, value: String, title: String = "") {
+        self.frame = frame
+        self.pid = pid
+        self.identifier = identifier
+        self.label = label
+        self.value = value
+        self.title = title
+    }
 
     var isActivity: Bool { identifier.hasPrefix("live-activity-pill-") }
     var isClock: Bool { identifier.hasSuffix(".clock") }
+
+    static func formattedTitle(_ raw: String) -> String {
+        raw.replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .map { line in
+                line.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            }
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n")
+    }
+
+    func displayText(forWidth width: CGFloat) -> String? {
+        guard !title.isEmpty else { return nil }
+        return width >= 38 || title.count <= 4 ? title : nil
+    }
     var symbol: String? {
         if identifier.hasPrefix("av-module-pill-") { return "video.fill" }
         switch identifier.lowercased().split(separator: ".").last {
@@ -37,7 +63,7 @@ struct HyprVStatusSlot: Equatable, Sendable {
             .first?.processIdentifier else { return [] }
         let tree = NativeMenuBarOverflow.Tree<AXUIElement>.live(pid: agent)
         let keys = [kAXRoleAttribute, kAXIdentifierAttribute, kAXDescriptionAttribute,
-                    kAXValueAttribute, kAXChildrenAttribute] as CFArray
+                    kAXValueAttribute, kAXTitleAttribute, kAXChildrenAttribute] as CFArray
         var slots: [Self] = []
         func visit(_ element: AXUIElement, depth: Int) {
             guard depth <= 3 else { return }
@@ -45,19 +71,22 @@ struct HyprVStatusSlot: Equatable, Sendable {
             var values: CFArray?
             guard AXUIElementGetPid(element, &owner) == .success,
                   AXUIElementCopyMultipleAttributeValues(MenuBarItemLocator.bounded(element), keys, [], &values) == .success,
-                  let fields = values as? [Any], fields.count == 5 else { return }
+                  let fields = values as? [Any], fields.count == 6 else { return }
             let role = fields[0] as? String ?? ""
             let id = fields[1] as? String ?? ""
             if owner == agent && role == kAXGroupRole && id.isEmpty {
-                for child in fields[4] as? [AXUIElement] ?? [] { visit(child, depth: depth + 1) }
+                for child in fields[5] as? [AXUIElement] ?? [] { visit(child, depth: depth + 1) }
                 return
             }
             guard let frame = tree.frame(element), frame.width >= 8, frame.height > 0, frame.height <= 48 else { return }
             let label = fields[2] as? String ?? ""
-            let value = id.hasSuffix(".battery") || id.hasSuffix(".clock") ? fields[3] as? String ?? "" : ""
+            let rawValue = fields[3] as? String ?? ""
+            let value = id.hasSuffix(".battery") || id.hasSuffix(".clock") ? rawValue : ""
+            let rawTitle = fields[4] as? String ?? ""
+            let title = owner != agent ? Self.formattedTitle(rawTitle.isEmpty ? rawValue : rawTitle) : ""
             // Retain only the fields needed for rendering, never app tooltip contents.
             let description = owner == agent || label.contains("拼音") || label == "ABC" ? label : ""
-            slots.append(Self(frame: frame, pid: owner, identifier: id, label: description, value: value))
+            slots.append(Self(frame: frame, pid: owner, identifier: id, label: description, value: value, title: title))
         }
         for window in tree.menuBars() {
             for item in tree.children(window) { visit(item, depth: 1) }
@@ -124,12 +153,101 @@ private final class HyprVStatusView: NSView {
             } else if slot.label == "ABC" || slot.label.contains("U.S.") {
                 drawText("ABC", in: cell, size: 10)
             } else if let app = NSRunningApplication(processIdentifier: slot.pid),
-                      let icon = app.icon, app.bundleIdentifier != "com.apple.MenuBarAgent" {
-                let side = min(18, cell.width - 2)
-                icon.draw(in: CGRect(x: cell.midX - side / 2, y: cell.midY - side / 2, width: side, height: side))
+                      app.bundleIdentifier != "com.apple.MenuBarAgent" {
+                if let text = slot.displayText(forWidth: cell.width) {
+                    drawStatusItem(text: text, icon: app.icon, in: cell)
+                } else if let icon = app.icon {
+                    let side = min(18, cell.width - 2)
+                    icon.draw(in: CGRect(x: cell.midX - side / 2, y: cell.midY - side / 2, width: side, height: side))
+                } else {
+                    drawSymbol("circle.grid.2x2.fill", in: cell, size: 13)
+                }
+            } else if let text = slot.displayText(forWidth: cell.width) {
+                drawStatusItem(text: text, icon: nil, in: cell)
             } else {
                 drawSymbol("circle.grid.2x2.fill", in: cell, size: 13)
             }
+        }
+    }
+
+    private func drawStatusItem(text: String, icon: NSImage?, in cell: CGRect) {
+        let lines = text.split(separator: "\n", maxSplits: 1).map(String.init)
+        if lines.count > 1 {
+            if let icon, cell.width >= 66 {
+                let side: CGFloat = 15
+                let textRect = CGRect(x: cell.minX + side + 6, y: cell.minY,
+                                      width: cell.width - side - 9, height: cell.height)
+                if let fitted = fittedStack(lines, maxWidth: textRect.width, maxSize: 9.5, minSize: 8) {
+                    icon.draw(in: CGRect(x: cell.minX + 3, y: cell.midY - side / 2, width: side, height: side))
+                    drawStack(fitted, in: textRect, rightAligned: true)
+                    return
+                }
+            }
+            if let fitted = fittedStack(lines, maxWidth: max(1, cell.width - 4), maxSize: 9.5, minSize: 7.5) {
+                drawStack(fitted, in: cell, rightAligned: false)
+                return
+            }
+        }
+        let single = lines.joined(separator: " ")
+        if let icon, cell.width >= 54 {
+            let side: CGFloat = 15
+            let textRect = CGRect(x: cell.minX + side + 6, y: cell.minY,
+                                  width: cell.width - side - 9, height: cell.height)
+            if let fitted = fittedLine(single, maxWidth: textRect.width, maxSize: 11.5, minSize: 9) {
+                icon.draw(in: CGRect(x: cell.minX + 3, y: cell.midY - side / 2, width: side, height: side))
+                let size = fitted.size()
+                fitted.draw(at: CGPoint(x: textRect.maxX - size.width, y: textRect.midY - size.height / 2))
+                return
+            }
+        }
+        let fitted = fittedLine(single, maxWidth: max(1, cell.width - 4), maxSize: 12, minSize: 8.5)
+            ?? NSAttributedString(string: single, attributes: [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: 8.5, weight: .medium),
+                .foregroundColor: NSColor.white
+            ])
+        let size = fitted.size()
+        fitted.draw(at: CGPoint(x: cell.midX - size.width / 2, y: cell.midY - size.height / 2))
+    }
+
+    private func fittedLine(_ text: String, maxWidth: CGFloat, maxSize: CGFloat, minSize: CGFloat) -> NSAttributedString? {
+        var size = maxSize
+        while size >= minSize - 0.01 {
+            let font = NSFont.monospacedDigitSystemFont(ofSize: size, weight: .medium)
+            let string = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: NSColor.white])
+            if string.size().width <= maxWidth { return string }
+            size -= 0.5
+        }
+        return nil
+    }
+
+    private func fittedStack(
+        _ lines: [String],
+        maxWidth: CGFloat,
+        maxSize: CGFloat,
+        minSize: CGFloat
+    ) -> [NSAttributedString]? {
+        var size = maxSize
+        while size >= minSize - 0.01 {
+            let font = NSFont.monospacedDigitSystemFont(ofSize: size, weight: .medium)
+            let rendered = lines.map {
+                NSAttributedString(string: $0, attributes: [.font: font, .foregroundColor: NSColor.white])
+            }
+            if rendered.allSatisfy({ $0.size().width <= maxWidth }) { return rendered }
+            size -= 0.5
+        }
+        return nil
+    }
+
+    private func drawStack(_ lines: [NSAttributedString], in rect: CGRect, rightAligned: Bool) {
+        let gap: CGFloat = 1
+        let sizes = lines.map { $0.size() }
+        let totalHeight = sizes.reduce(0) { $0 + $1.height } + gap * CGFloat(max(0, lines.count - 1))
+        var top = rect.midY + totalHeight / 2
+        for (line, size) in zip(lines, sizes) {
+            top -= size.height
+            let x = rightAligned ? rect.maxX - size.width : rect.midX - size.width / 2
+            line.draw(at: CGPoint(x: x, y: top))
+            top -= gap
         }
     }
 
@@ -177,7 +295,8 @@ private final class HyprVTrayButton: NSView {
         for (index, slot) in shown.enumerated() {
             guard let app = NSRunningApplication(processIdentifier: slot.pid), !app.isTerminated,
                   let image = app.icon?.copy() as? NSImage else { continue }
-            let title = app.localizedName ?? app.bundleIdentifier ?? "Application"
+            let baseTitle = app.localizedName ?? app.bundleIdentifier ?? "Application"
+            let title = slot.title.isEmpty ? baseTitle : "\(baseTitle) (\(slot.title))"
             image.size = NSSize(width: 24, height: 24)
             let button = NSButton(image: image, target: self, action: #selector(choose(_:)))
             button.tag = index
@@ -279,7 +398,8 @@ final class HyprVStatusRail {
         if !leading.isVisible { leading.orderFrontRegardless() }
         let now = ProcessInfo.processInfo.systemUptime
         guard pending == nil, now >= nextRead else { return }
-        nextRead = now + (overflow.overflow.itemFrames.isEmpty ? 1 : 0.25)
+        let hasLiveReadout = status.slots.contains { !$0.title.isEmpty }
+        nextRead = now + (!overflow.overflow.itemFrames.isEmpty ? 0.25 : (hasLiveReadout ? 0.5 : 1))
         let frame = CGRect(x: area.maxX, y: area.minY, width: screen.maxX - area.maxX, height: area.height)
         let native = ScreenCoordinateSpace.toWindowServer(rect: frame)
         pending = Task { [weak self] in
