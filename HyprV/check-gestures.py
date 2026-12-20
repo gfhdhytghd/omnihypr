@@ -13,9 +13,9 @@ harness = r"""
 static BOOL option;
 static int actions, begins, commits, cancels;
 static double dx, dy;
-static NSString *last;
+static NSString *last, *direction;
 static void action(NSString *name) { actions++; last = name; }
-static void command(NSArray *args) { action(args.firstObject); }
+static void command(NSArray *args) { action(args.firstObject); direction=args.lastObject; }
 static int dragHandler(uint32_t w, int phase, double x, double y, bool resize) {
     if (phase == 6) begins++;
     if (phase == 7) { dx=x; dy=y; }
@@ -30,8 +30,19 @@ static int dragHandler(uint32_t w, int phase, double x, double y, bool resize) {
 classifier = classifier[:classifier.index("[[NSString stringWithFormat:")] + classifier[classifier.index("if (n == 3 && !opt)"):]
 extras = (Path(__file__).resolve().parents[1] / "Sources/HyprVInput/Extras.h").read_text()
 resize = extras[extras.index("static CGRect resizedBounds"):extras.index("static void writeLatestFrame")]
+wheel = extras[extras.index("static BOOL handleWorkspaceWheel"):extras.index("static CGEventRef mouse(")]
 cases = r"""
 static double clockTime;
+static BOOL scroll(CGEventFlags flags, int delta, BOOL precise, int phase, int momentum) {
+    CGEventRef event = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitLine, 1, delta);
+    CGEventSetFlags(event, flags);
+    CGEventSetIntegerValueField(event, kCGScrollWheelEventIsContinuous, precise);
+    CGEventSetIntegerValueField(event, kCGScrollWheelEventScrollPhase, phase);
+    CGEventSetIntegerValueField(event, kCGScrollWheelEventMomentumPhase, momentum);
+    BOOL consumed = handleWorkspaceWheel(event, clockTime);
+    CFRelease(event);
+    return consumed;
+}
 static void sendContacts(int n, float x, float y) {
     Touch t[4] = {0};
     for(int i=0;i<n;i++) t[i].pos=(Vec){.5+x,.5+y};
@@ -45,7 +56,32 @@ static void start(int n, BOOL alt) {
     sendContacts(n,0,0);
 }
 int main(void) { @autoreleasepool {
+    CGEventFlags alt = kCGEventFlagMaskAlternate;
     for(int s=-1;s<=1;s+=2) {
+        for (int shift=0;shift<=1;shift++) {
+            CGEventFlags mods = alt | (shift ? kCGEventFlagMaskShift : 0);
+            start(2,YES);
+            assert(!scroll(mods,s,YES,0,0));
+            sendContacts(3,0,0);
+            sendContacts(3,.07*s,0);
+            assert(!scroll(mods,s,NO,kCGScrollPhaseChanged,0));
+            sendContacts(3,.01*s,.11*s);
+            sendContacts(2,0,0);
+            assert(!scroll(mods,s,YES,kCGScrollPhaseEnded,0));
+            sendContacts(0,0,0);
+            clockTime+=.4;
+            assert(!scroll(mods,s,NO,0,kCGMomentumScrollPhaseBegin));
+            assert(begins==1 && commits==1 && !cancels && !actions);
+            assert(!scroll(0,s,NO,0,0));
+            assert(!scroll(mods|kCGEventFlagMaskControl,s,NO,0,0));
+            assert(!scroll(mods|kCGEventFlagMaskCommand,s,NO,0,0));
+            assert(!scroll(mods,0,NO,0,0));
+            assert(scroll(mods,s,NO,0,0));
+            assert(actions==1 && [last isEqual:(shift ? @"move-to-workspace" : @"switch-workspace")]);
+            assert([direction isEqual:(shift ? (s>0 ? @"down" : @"up") : (s>0 ? @"prev" : @"next"))]);
+            clockTime+=.1;
+            assert(scroll(mods,s,NO,0,0) && actions==1);
+        }
         start(3,NO); sendContacts(3,.11*s,0); sendContacts(3,.2*s,0);
         assert(actions==1 && [last isEqual:@"hub"]);
         start(3,NO); sendContacts(3,0,.11*s);
@@ -77,6 +113,7 @@ int main(void) { @autoreleasepool {
         assert((top?CGRectGetMaxY(result):CGRectGetMinY(result))==(top?800:200));
         assert(CGRectEqualToRect(resizedBounds(origin,size,start,start),CGRectMake(100,200,800,600)));
     }
+    puts("PASS: Option move with scroll and momentum, discrete wheel commands and throttle");
     puts("PASS: four resize corners, fixed opposite edge and zero displacement");
     puts("PASS: panel routing, native overview, four-finger pass-through, net travel, cancellation");
 } }
@@ -85,6 +122,6 @@ with tempfile.TemporaryDirectory() as directory:
     binary = Path(directory) / "check"
     subprocess.run(
         ["clang", "-x", "objective-c", "-fobjc-arc", "-framework", "Cocoa", "-", "-o", binary],
-        input=harness + classifier + resize + cases, text=True, check=True,
+        input=harness + classifier + resize + wheel + cases, text=True, check=True,
     )
     subprocess.run([binary], check=True)

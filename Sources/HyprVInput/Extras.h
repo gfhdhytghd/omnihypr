@@ -50,6 +50,31 @@ static void writeLatestFrame(id window, BOOL resize, CGPoint position, CGSize si
 void HyprVSlideFloat(void *element, double x, double y) {
     writeLatestFrame((__bridge id)element, NO, CGPointMake(x, y), CGSizeZero, NO, NO, NO);
 }
+static BOOL handleWorkspaceWheel(CGEventRef event, double now) {
+    static double last;
+    CGEventFlags flags = CGEventGetFlags(event);
+    if (!(flags & kCGEventFlagMaskAlternate) ||
+        (flags & (kCGEventFlagMaskCommand | kCGEventFlagMaskControl)))
+        return NO;
+    // The touch recognizer owns trackpad gestures. Scroll events may arrive
+    // before the third finger lands or after it lifts, including momentum.
+    if (CGEventGetIntegerValueField(event, kCGScrollWheelEventIsContinuous) ||
+        CGEventGetIntegerValueField(event, kCGScrollWheelEventScrollPhase) ||
+        CGEventGetIntegerValueField(event, kCGScrollWheelEventMomentumPhase))
+        return NO;
+    int dy = (int)CGEventGetIntegerValueField(event, kCGScrollWheelEventDeltaAxis1);
+    if (!dy)
+        return NO;
+    if (now - last > .25) {
+        last = now;
+        BOOL shift = flags & kCGEventFlagMaskShift;
+        dispatch_async(dispatch_get_main_queue(), ^{
+          command(shift ? @[ @"move-to-workspace", dy > 0 ? @"down" : @"up" ]
+                        : @[ @"switch-workspace", dy > 0 ? @"prev" : @"next" ]);
+        });
+    }
+    return YES;
+}
 static CGEventRef mouse(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *data) {
     static CGWindowID target;
     static id w;
@@ -57,7 +82,7 @@ static CGEventRef mouse(CGEventTapProxy proxy, CGEventType type, CGEventRef even
     static CGSize size;
     static BOOL resize, tiled;
     static BOOL tracking, pendingAxis;
-    static double last, lastDraw;
+    static double lastDraw;
     if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
         if (tiled && tracking)
             dragHandler(target, 4, 0, 0, resize);
@@ -66,26 +91,13 @@ static CGEventRef mouse(CGEventTapProxy proxy, CGEventType type, CGEventRef even
         CGEventTapEnable(tap, true);
         return event;
     }
+    if (type == kCGEventScrollWheel)
+        return handleWorkspaceWheel(event, NSProcessInfo.processInfo.systemUptime) ? NULL : event;
     if (type == kCGEventLeftMouseDown || type == kCGEventLeftMouseUp)
         dispatch_async(dispatch_get_main_queue(), ^{ refreshFloatingOrder(); });
     CGEventFlags flags = CGEventGetFlags(event);
     BOOL opt = flags & kCGEventFlagMaskAlternate, shift = flags & kCGEventFlagMaskShift;
     CGPoint p = CGEventGetLocation(event);
-    if (type == kCGEventScrollWheel && opt &&
-        !(flags & (kCGEventFlagMaskCommand | kCGEventFlagMaskControl))) {
-        int dy = (int)CGEventGetIntegerValueField(event, kCGScrollWheelEventDeltaAxis1);
-        if (!dy)
-            return event;
-        double now = NSProcessInfo.processInfo.systemUptime;
-        if (now - last > .25) {
-            last = now;
-            dispatch_async(dispatch_get_main_queue(), ^{
-              command(shift ? @[ @"move-to-workspace", dy > 0 ? @"down" : @"up" ]
-                            : @[ @"switch-workspace", dy > 0 ? @"prev" : @"next" ]);
-            });
-        }
-        return NULL;
-    }
     if (type == kCGEventLeftMouseDown && opt &&
         !(flags & (kCGEventFlagMaskCommand | kCGEventFlagMaskControl))) {
         lastDraw = 0;
