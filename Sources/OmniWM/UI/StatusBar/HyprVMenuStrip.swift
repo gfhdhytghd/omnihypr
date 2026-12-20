@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 import AppKit
+import OmniWMAutomation
 import QuartzCore
 
 struct HyprVMenuTitle: Equatable, Sendable {
@@ -40,6 +41,31 @@ struct HyprVStripLayout {
         if label.first == "1" { return -0.5 }
         if label.last == "1" { return 0.5 }
         return 0
+    }
+    static func visibleWorkspaceNames(
+        workspaces: [(name: String, occupied: Bool, visible: Bool)],
+        active: String
+    ) -> [String] {
+        var seen: Set<String> = []
+        var names: [String] = []
+        for workspace in workspaces {
+            guard !workspace.name.hasPrefix("special:"),
+                  !workspace.name.hasPrefix("viewflow-")
+            else { continue }
+            guard workspace.occupied || workspace.visible || workspace.name == active else { continue }
+            if seen.insert(workspace.name).inserted {
+                names.append(workspace.name)
+            }
+        }
+        if !active.isEmpty,
+           !active.hasPrefix("special:"),
+           !active.hasPrefix("viewflow-"),
+           seen.insert(active).inserted
+        {
+            names.append(active)
+        }
+        names.sort { WorkspaceIDPolicy.sortsBefore($0, $1) }
+        return names.isEmpty ? [active] : names
     }
     var frame: CGRect { area }
     func fits(_ titles: [HyprVMenuTitle]) -> Bool {
@@ -160,7 +186,7 @@ private final class StripView: NSView {
                     NSBezierPath(roundedRect: box, xRadius: box.height / 2, yRadius: box.height / 2).fill()
                 }
                 let color = selected ? NSColor(calibratedWhite: 0.14, alpha: 1)
-                    : NSColor.white
+                    : NSColor.white.withAlphaComponent(hover == i ? 1 : 0.72)
                 let text = NSAttributedString(string: label, attributes: [
                     .font: NSFont.systemFont(ofSize: label.count > 2 ? 11 : 13, weight: .semibold),
                     .foregroundColor: color
@@ -232,10 +258,11 @@ final class HyprVMenuStrip {
                 panel.orderOut(nil)
             }
         }
-        strip.onSelect = { [weak controller] name in
+        strip.onSelect = { [weak self, weak controller] name in
             guard let controller, let id = controller.workspaceManager.workspaceId(named: name) else { return }
             controller.noteUserAction()
             controller.focusWorkspaceFromBar(id: id)
+            self?.refresh()
         }
         let tick = Timer(timeInterval: 0.15, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.refresh() }
@@ -272,7 +299,10 @@ final class HyprVMenuStrip {
         rail.refresh(area: area, screen: screen.frame)
         let manager = controller.workspaceManager
         let monitor = Monitor.ID(displayId: display)
-        guard let active = manager.activeWorkspace(on: monitor) else { panel.orderOut(nil); return }
+        guard let active = controller.activeWorkspace() ?? manager.activeWorkspace(on: monitor) else {
+            panel.orderOut(nil)
+            return
+        }
         let now = ProcessInfo.processInfo.systemUptime
         if expanded {
             let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier
@@ -308,8 +338,14 @@ final class HyprVMenuStrip {
         // Hold the previous frame until the AX read finishes, avoiding a flash
         // of the unstyled menu between the two presentations.
         if expanded, measurement != nil { return }
-        let workspaces = manager.workspaces(on: monitor).filter { manager.isOccupied($0.id) }
-        let info = HyprVStripLayout(area: area, count: workspaces.count, expanded: expanded)
+        let visibleIds = manager.visibleWorkspaceIds()
+        let labels = HyprVStripLayout.visibleWorkspaceNames(
+            workspaces: manager.workspaces.map {
+                (name: $0.name, occupied: manager.isOccupied($0.id), visible: visibleIds.contains($0.id))
+            },
+            active: active.name
+        )
+        let info = HyprVStripLayout(area: area, count: labels.count, expanded: expanded)
         // When an app fills the notch shoulder, leave every native menu clickable.
         guard info.step >= 22,
               !expanded || info.fits(titles ?? [])
@@ -317,7 +353,6 @@ final class HyprVMenuStrip {
             if panel.isVisible { panel.orderOut(nil) }
             return
         }
-        let labels = workspaces.map(\.name)
         if panel.frame != info.frame || strip.titles != (titles ?? []) || strip.layoutInfo?.expanded != expanded ||
             strip.items != labels || strip.active != active.name {
             if panel.isVisible, strip.layoutInfo?.expanded != expanded {

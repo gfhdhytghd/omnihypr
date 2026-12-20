@@ -99,4 +99,56 @@ final class HyprVMenuStripTests: XCTestCase {
             left: CGRect(x: 0, y: 932, width: 310, height: 24)
         ))
     }
+
+    func testVisibleWorkspaceNamesMatchHyprlandBarRules() {
+        // Occupied workspaces plus active empty workspace on another monitor, sorted numerically,
+        // excluding special:* and viewflow-* workspaces.
+        let snapshot: [(name: String, occupied: Bool, visible: Bool)] = [
+            (name: "10", occupied: true, visible: false),
+            (name: "1", occupied: true, visible: false),
+            (name: "3", occupied: false, visible: false),
+            (name: "5", occupied: true, visible: true),
+            (name: "7", occupied: false, visible: true),
+            (name: "special:sidechat_hidden", occupied: true, visible: true),
+            (name: "viewflow-gui-1-underlay", occupied: true, visible: true),
+            (name: "2", occupied: true, visible: false),
+        ]
+        XCTAssertEqual(
+            HyprVStripLayout.visibleWorkspaceNames(workspaces: snapshot, active: "5"),
+            ["1", "2", "5", "7", "10"]
+        )
+
+        // Switching to an empty workspace shows it immediately; leaving hides it again.
+        let onEmpty = HyprVStripLayout.visibleWorkspaceNames(
+            workspaces: [
+                (name: "1", occupied: true, visible: false),
+                (name: "2", occupied: true, visible: false),
+                (name: "4", occupied: false, visible: true),
+            ],
+            active: "4"
+        )
+        XCTAssertEqual(onEmpty, ["1", "2", "4"])
+
+        let afterLeavingEmpty = HyprVStripLayout.visibleWorkspaceNames(
+            workspaces: [
+                (name: "1", occupied: true, visible: true),
+                (name: "2", occupied: true, visible: false),
+                (name: "4", occupied: false, visible: false),
+            ],
+            active: "1"
+        )
+        XCTAssertEqual(afterLeavingEmpty, ["1", "2"])
+
+        // When all workspaces are empty, the active workspace still appears.
+        XCTAssertEqual(
+            HyprVStripLayout.visibleWorkspaceNames(
+                workspaces: [
+                    (name: "1", occupied: false, visible: true),
+                    (name: "2", occupied: false, visible: false),
+                ],
+                active: "1"
+            ),
+            ["1"]
+        )
+    }
 }
