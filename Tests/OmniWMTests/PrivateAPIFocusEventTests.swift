@@ -29,7 +29,12 @@ final class PrivateAPIFocusEventTests: XCTestCase {
                     destination.copyBytes(from: bytes[0x20 ..< 0x20 + MemoryLayout<CGPoint>.size])
                 }
 
-                XCTAssertEqual(decodedLocation, CGPoint(x: 300_000, y: 300_000))
+                if #available(macOS 27, *) {
+                    XCTAssertEqual(decodedLocation, CGPoint(x: -1_000_000, y: -1_000_000))
+                    XCTAssertEqual(Array(bytes[0x10 ..< 0x20]), Array(bytes[0x20 ..< 0x30]))
+                } else {
+                    XCTAssertEqual(decodedLocation, CGPoint(x: 300_000, y: 300_000))
+                }
                 XCTAssertTrue(decodedLocation.x.isFinite)
                 XCTAssertTrue(decodedLocation.y.isFinite)
             }

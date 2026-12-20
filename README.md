@@ -1,3 +1,9 @@
+# OmniHypr
+
+OmniHypr is a macOS scrolling window manager built on OmniWM. See the [HyprV integration guide](HyprV/README.md) for build instructions and the macOS 27 compatibility notes. The app keeps its existing bundle identifier for upgrades.
+
+## Upstream OmniWM documentation
+
 > [!WARNING]
 > **Fake accounts are impersonating OmniWM and its author on other platforms.** OmniWM communicates only through its official GitHub repository, [github.com/OmniNull/OmniWM](https://github.com/OmniNull/OmniWM). Fake accounts found so far:
 >

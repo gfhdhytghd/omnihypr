@@ -142,7 +142,7 @@ extension MouseEventHandler {
 
     private func gestureFramePreconditionsSatisfied(at location: CGPoint) -> Bool {
         guard let controller else { return false }
-        guard controller.isEnabled,
+        guard controller.isEnabled, !controller.layoutRefreshController.workspaceSwipe.missionControlActive,
               controller.settings.effectiveTrackpadGesturesEnabled
         else {
             abortActiveGestureIfNeeded()

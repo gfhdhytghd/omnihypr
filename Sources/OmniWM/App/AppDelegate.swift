@@ -87,6 +87,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     public func applicationWillTerminate(_: Notification) {
         settingsConfigNoticeController = nil
+        if HyprVEnabled() {
+            HyprVFloatingOrder.shared.stop()
+            OmniHyprLayers.shared.stop()
+        }
         hyprVMenuStrip?.stop()
         statusBarController?.cleanup()
         if let controller = AppDelegate.sharedBootstrap?.controller {
@@ -290,7 +294,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         statusBarController?.setup()
         if HyprVEnabled() { hyprVMenuStrip = HyprVMenuStrip(controller: controller) }
         if HyprVEnabled() {
-            HyprVFloatingOrder.shared.start(controller)
+            if controller.hasStartedServices {
+                OmniHyprLayers.shared.start(controller)
+                HyprVFloatingOrder.shared.start(controller)
+            }
             HyprVUpgrade.resume(controller)
         }
         startIPC(settings: settings, controller: controller)
@@ -578,7 +585,12 @@ extension AppDelegate {
                     CommunityWindowController.shared.cancelRecipeConfirmation()
                     if HyprVEnabled() { HyprVUpgrade.prepare(controller) }
                     await controller.stopConfigScriptForQuit()
-                    controller.serviceLifecycleManager.stopRestoringWindows(forQuit: true, completion: completion)
+                    controller.serviceLifecycleManager.stopRestoringWindows(forQuit: true) {
+                        Task { @MainActor in
+                            if HyprVEnabled() { await OmniHyprLayers.shared.drain() }
+                            completion()
+                        }
+                    }
                 }
             },
             reply: {

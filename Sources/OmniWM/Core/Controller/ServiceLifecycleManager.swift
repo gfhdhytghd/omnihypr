@@ -3,6 +3,7 @@
 
 import AppKit
 import Foundation
+import HyprVInput
 
 enum ActivationEventSource: String, Sendable {
     case focusedWindowChanged
@@ -124,6 +125,10 @@ final class ServiceLifecycleManager {
             controller.syncMonitorsToNiriEngine()
         }
         controller.hasStartedServices = true
+        if HyprVEnabled() {
+            OmniHyprLayers.shared.start(controller)
+            HyprVFloatingOrder.shared.start(controller)
+        }
         controller.appVolumeMixer.start()
         controller.updateWorkspaceBarNotificationBadgeSettings()
         controller.reconcileEnabledAndHotkeysState()
@@ -282,6 +287,10 @@ final class ServiceLifecycleManager {
             controller.cancelManagedFocusRequestAndRestoreSource(request)
         }
         controller.hasStartedServices = false
+        if HyprVEnabled() {
+            HyprVFloatingOrder.shared.stop()
+            OmniHyprLayers.shared.stop()
+        }
         let hostedRestorations = controller.shellAppWindowManager.prepareManagementStop()
         controller.updateWorkspaceBarNotificationBadgeSettings()
         controller.invalidateOverviewDeferredActionsForServiceStop()

@@ -67,7 +67,7 @@ extension WorkspaceSwipePresentation {
     }
 
     private func canAnimateSwitch(to targetId: WorkspaceDescriptor.ID, on monitorId: Monitor.ID) -> Bool {
-        guard let controller, controller.motionPolicy.animationsEnabled, !controller.isOverviewOpen(),
+        guard !missionControlActive, let controller, controller.motionPolicy.animationsEnabled, !controller.isOverviewOpen(),
               controller.workspaceManager.monitor(for: targetId)?.id == monitorId
         else { return false }
         guard let gesture = flight, gesture.preparation.monitor.id == monitorId else { return true }

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Local ad-hoc build only. Upstream release and notarization remain separate.
+# Local builds. Upstream release and notarization remain separate.
 set -euo pipefail
 identity_file="$HOME/.config/hyprv/signing-identity"
 if [[ -z "${SIGN_IDENTITY:-}" && -f "$identity_file" ]]; then
@@ -14,8 +14,12 @@ args=(--arch arm64 -c "${CONFIG:-release}" -j "${JOBS:-6}")
 if [[ "${CONFIG:-release}" == release ]]; then args+=(--scratch-path "$PWD/.build/hyprv-release"); fi
 "$swift" build "${args[@]}"
 bin=$("$swift" build "${args[@]}" --show-bin-path)
-app="$PWD/dist/OmniWM HyprV.app"
-mkdir -p dist
+# A test build must never replace the signed release in the staging directory.
+output="$PWD/dist"
+if [[ "${CONFIG:-release}" != release ]]; then output="$output/${CONFIG}"; fi
+if [[ "${SIGN_IDENTITY:--}" == - ]]; then output="$output/adhoc"; fi
+mkdir -p "$output"
+app="$output/OmniWM HyprV.app"
 stage=$(mktemp -d "$PWD/dist/stage.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
 bundle="$stage/OmniWM HyprV.app"
@@ -23,6 +27,9 @@ d="$bundle/Contents"
 mkdir -p "$d/MacOS" "$d/Frameworks" "$d/Resources/Licenses"
 cp "$bin"/{OmniWM,omniwmctl} "$d/MacOS/"
 cp "$bin/libOmniWMNowPlaying.dylib" "$d/Frameworks/"
+Sources/OmniHyprDockSA/build.sh "$stage/dock-sa" >/dev/null
+cp "$stage/dock-sa/omnihypr-dock-sa" "$d/MacOS/"
+cp "$stage/dock-sa/libOmniHyprDockPayload.dylib" "$d/Frameworks/"
 cp -R "$bin/OmniWM_OmniWM.bundle" "$d/Resources/"
 cp Resources/AppIcon.icns "$d/Resources/"
 cp Resources/Licenses/*.txt "$d/Resources/Licenses/"
@@ -33,10 +40,17 @@ plutil -replace CFBundleIdentifier -string app.hyprv.OmniWM "$d/Info.plist"
 for key in CFBundleName CFBundleDisplayName; do
     plutil -replace "$key" -string 'OmniWM HyprV' "$d/Info.plist"
 done
-plutil -replace OMNIWMGitHash -string "$(git rev-parse --short HEAD)" "$d/Info.plist"
+revision=$(git rev-parse --short HEAD)
+if [[ -n "$(git status --porcelain --untracked-files=normal)" ]]; then
+    binary_hash=$(shasum -a 256 "$d/MacOS/OmniWM" | cut -c1-10)
+    revision="$revision-dirty-$binary_hash"
+fi
+plutil -replace OMNIWMGitHash -string "$revision" "$d/Info.plist"
 identity="${SIGN_IDENTITY:--}"
 codesign -fs "$identity" "$d/Frameworks/libOmniWMNowPlaying.dylib"
+codesign -fs "$identity" "$d/Frameworks/libOmniHyprDockPayload.dylib"
 codesign -fs "$identity" "$d/MacOS/omniwmctl"
+codesign -fs "$identity" "$d/MacOS/omnihypr-dock-sa"
 codesign -fs "$identity" --entitlements OmniWM.entitlements "$bundle"
 codesign --verify --deep --strict "$bundle"
 if [[ -e "$app" ]]; then mv "$app" "$stage/previous.app"; fi

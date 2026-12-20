@@ -7,6 +7,13 @@ import QuartzCore
 @MainActor
 final class WorkspaceSwipePresentation {
     weak var refreshController: LayoutRefreshController?
+    private(set) var missionControlActive = false
+
+    func setMissionControlActive(_ active: Bool) {
+        missionControlActive = active
+        if active { cancelAll(reason: "mission-control") }
+    }
+
     var preparation: Preparation?
     private(set) var flights: [Monitor.ID: Flight] = [:]
     private weak var gestureFlight: Flight?
@@ -60,7 +67,7 @@ final class WorkspaceSwipePresentation {
 
     func prepare(monitorId: Monitor.ID, timestamp: TimeInterval) -> Bool {
         gestureFlight = nil
-        guard let controller, controller.motionPolicy.animationsEnabled else { return false }
+        guard !missionControlActive, let controller, controller.motionPolicy.animationsEnabled else { return false }
         let mediaTime = mediaTimeProvider()
         let existing = flights[monitorId]
         if let existing, existing.committing || existing.motion.target == 1 {
@@ -104,7 +111,7 @@ final class WorkspaceSwipePresentation {
         axis: WorkspaceSwipeAxis, cumulative: Double, timestamp: TimeInterval,
         recognitionMovement: SwipeEvent? = nil
     ) -> Bool {
-        guard let controller, controller.motionPolicy.animationsEnabled else { return false }
+        guard !missionControlActive, let controller, controller.motionPolicy.animationsEnabled else { return false }
         let (preparation, predecessor) = beginPreparation()
         guard let preparation,
               let isNext = TrackpadGestureIntent.isNextWorkspace(

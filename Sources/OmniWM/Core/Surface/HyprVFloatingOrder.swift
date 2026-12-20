@@ -19,7 +19,7 @@ final class HyprVFloatingOrder {
     // Some apps reorder themselves after the last activation notification.
     // Only sample WindowServer when a visible workspace actually mixes modes.
     func start(_ controller: WMController) {
-        watchdog?.cancel()
+        stop()
         watchdog = Task { @MainActor [weak controller] in
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
@@ -31,6 +31,40 @@ final class HyprVFloatingOrder {
         }
     }
 
+    func stop() {
+        watchdog?.cancel()
+        watchdog = nil
+        cancel()
+    }
+
+    // A pending sample becomes invalid if the workspace changes or management stops.
+    struct OrderPass {
+        private var generation: UInt64 = 0
+        private var active = false
+        private var dirty = false
+        enum Result { case discarded, resample, verify }
+
+        mutating func begin() -> UInt64? {
+            if active { dirty = true; return nil }
+            active = true
+            generation &+= 1
+            return generation
+        }
+        mutating func finish(_ ticket: UInt64) -> Result {
+            guard ticket == generation, active else { return .discarded }
+            active = false
+            defer { dirty = false }
+            return dirty ? .resample : .verify
+        }
+        mutating func invalidate() {
+            active = false
+            dirty = false
+            generation &+= 1
+        }
+    }
+
+    private var pass = OrderPass()
+    private var restoreTask: Task<Void, Never>?
     private var pending: Task<Void, Never>?
     private var verifyTask: Task<Void, Never>?
     // An activation we generate is not a new user action. Even a transient
@@ -69,12 +103,12 @@ final class HyprVFloatingOrder {
     }
 
     private var gate = RepairGate()
-    private var restoringFocus = false
+    private var restoringFocus: Bool { restoreTask != nil }
     private var lastHandoff = -TimeInterval.infinity
     private var attempted: Set<Move> = []
 
     func refresh(_ controller: WMController, retry: Bool = false) {
-        guard HyprVEnabled() else { return }
+        guard HyprVEnabled(), controller.isEnabled, controller.hasStartedServices, !OmniHyprLayers.shared.inOverview else { return }
         if retry {
             if controller.workspaceManager.visibleWorkspaceIds().contains(where: {
                 controller.workspaceManager.floatingEntries(in: $0).contains(where: {
@@ -93,6 +127,12 @@ final class HyprVFloatingOrder {
 
     func cancel() {
         HyprVVerifyOrder(nil)
+        pass.invalidate()
+        persistentOverlap.removeAll()
+        watchdogAttempts = 0
+        lastHandoff = -.infinity
+        restoreTask?.cancel()
+        restoreTask = nil
         verifyTask?.cancel()
         verifyTask = nil
         pending?.cancel()
@@ -113,6 +153,11 @@ final class HyprVFloatingOrder {
             }
             self.verifyTask = nil
         }
+    }
+
+    // A single observation, even a scheduled check, cannot justify a focus change.
+    nonisolated static func confirmedMoves(_ current: [Move], after previous: Set<Move>) -> [Move] {
+        current.filter { previous.contains($0) }
     }
 
     // Only repair actual overlap. An off-screen strip or an attached sheet
@@ -137,10 +182,14 @@ final class HyprVFloatingOrder {
         return result
     }
 
-    private func update(_ controller: WMController, checking: Bool = false, watchdogPass: Bool = false) {
-        guard !restoringFocus, controller.isEnabled, !controller.isOverviewOpen(), controller.automationRefusal == nil, !controller.isLockScreenActive,
+    private func update(
+        _ controller: WMController, checking: Bool = false, watchdogPass: Bool = false,
+        verified: Bool = false
+    ) {
+        guard !restoringFocus, !OmniHyprLayers.shared.inOverview, controller.isEnabled,
+              !controller.isOverviewOpen(), controller.automationRefusal == nil, !controller.isLockScreenActive,
               !controller.isSystemModalFocusActive,
-              !controller.hasStartedServices || !controller.isFrontmostAppLockScreen(),
+              controller.hasStartedServices, !controller.isFrontmostAppLockScreen(),
               !controller.layoutRefreshController.workspaceSwipe.hasPresentation else { return }
 
         let manager = controller.workspaceManager
@@ -150,6 +199,8 @@ final class HyprVFloatingOrder {
             return tiles.isEmpty || floats.isEmpty ? nil : (tiles, floats)
         }
         guard !workspaces.isEmpty else {
+            if !verified { submit(controller, tiles: [], info: [:], checking: checking, watchdogPass: watchdogPass) }
+            HyprVVerifyOrder(nil)
             gate = RepairGate()
             attempted.removeAll()
             persistentOverlap.removeAll()
@@ -158,8 +209,7 @@ final class HyprVFloatingOrder {
 
         let sky = SkyLight.shared
         let ranks = sky.onScreenWindowRanksFrontToBack()
-        guard let info = sky.queryWindowInfo(windowIds: Set(ranks.keys)) else { return }
-        let ordered = ranks.keys.sorted { ranks[$0, default: 0] < ranks[$1, default: 0] }.compactMap { info[$0] }
+        guard !ranks.isEmpty, let info = sky.queryWindowInfo(windowIds: Set(ranks.keys)) else { return }
 
         func matchingIDs(_ entries: [WindowState]) -> Set<UInt32> {
             Set(entries.compactMap { entry -> UInt32? in
@@ -169,6 +219,14 @@ final class HyprVFloatingOrder {
         }
 
         let groups = workspaces.map { (matchingIDs($0.0), matchingIDs($0.1)) }
+        if !verified {
+            let targets = Set(groups.filter { !$0.1.isEmpty }.flatMap { $0.0 })
+            submit(controller, tiles: targets, info: info, checking: checking, watchdogPass: watchdogPass)
+            return
+        }
+
+        // The pre-change rank list is never used for focus or raising decisions.
+        let ordered = ranks.sorted { $0.value < $1.value }.compactMap { info[$0.key] }
         let moves = groups.flatMap { tiles, floats -> [Move] in
             guard let tile = tiles.first, let entry = manager.entry(forWindowId: Int(tile)),
                   let monitor = manager.monitor(for: entry.workspaceId) else { return [] }
@@ -180,6 +238,13 @@ final class HyprVFloatingOrder {
         // rejects a move. Retry it on a new focus, activation or pointer event.
         let click = CGEventSource.counterForEventType(.combinedSessionState, eventType: .leftMouseDown)
         gate.observe(click: click, clear: moves.isEmpty, now: ProcessInfo.processInfo.systemUptime)
+        if moves.isEmpty {
+            HyprVVerifyOrder(nil)
+            attempted.removeAll()
+            persistentOverlap.removeAll()
+            watchdogAttempts = 0
+            return
+        }
         if watchdogPass {
             let key = Set(moves)
             if key != persistentOverlap {
@@ -193,13 +258,9 @@ final class HyprVFloatingOrder {
         let outstanding = checking ? moves : moves.filter { gate.allows($0.window) }
         guard NSEvent.pressedMouseButtons == 0 else { return }
         guard !outstanding.isEmpty else { return }
-        if !checking { verify(controller) }
-        // AXRaise can report success while leaving the background app behind
-        // the clicked tile. Only escalate a freshly observed overlap.
-        // Mouse-up refreshes can arrive between scheduled checks. If the first
-        // pass already ran, recheck immediately instead of waiting out a timer.
-        if (checking || !attempted.isDisjoint(with: outstanding)), repairCoveredBatch(controller, moves: outstanding, groups: groups, ordered: ordered) {
-            attempted.formUnion(outstanding)
+        let confirmed = Self.confirmedMoves(outstanding, after: attempted)
+        if !checking || confirmed.isEmpty { verify(controller) }
+        if !confirmed.isEmpty, repairCoveredBatch(controller, moves: confirmed, groups: groups, ordered: ordered) {
             return
         }
         guard checking || !attempted.isSuperset(of: outstanding) else { return }
@@ -219,6 +280,28 @@ final class HyprVFloatingOrder {
             for move in outstanding {
                 sky.transactions.transactionOrderWindow(transaction, move.window, SkyLightWindowOrder.above.rawValue, move.tile)
             }
+        }
+    }
+
+    private func submit(
+        _ controller: WMController, tiles: Set<UInt32>, info: [UInt32: WindowServerInfo],
+        checking: Bool, watchdogPass: Bool
+    ) {
+        guard let ticket = pass.begin() else { return }
+        let click = CGEventSource.counterForEventType(.combinedSessionState, eventType: .leftMouseDown)
+        let visible = controller.workspaceManager.visibleWorkspaceIds()
+        let focus = controller.workspaceManager.nativeManagedFocusToken
+        OmniHyprLayers.shared.reconcile(tiles, info: info) { [weak controller] in
+            let result = self.pass.finish(ticket)
+            guard result != .discarded, let controller else { return }
+            guard result == .verify, visible == controller.workspaceManager.visibleWorkspaceIds(),
+                  focus == controller.workspaceManager.nativeManagedFocusToken,
+                  CGEventSource.counterForEventType(.combinedSessionState, eventType: .leftMouseDown) == click
+            else {
+                self.refresh(controller, retry: true)
+                return
+            }
+            self.update(controller, checking: checking, watchdogPass: watchdogPass, verified: true)
         }
     }
 
@@ -284,11 +367,10 @@ final class HyprVFloatingOrder {
            let lastPID = manager.entry(forWindowId: Int(last))?.pid {
             // Some apps apply AXRaise on their next run loop. Returning the
             // keyboard immediately can cancel the raise. Yield only on retry.
-            restoringFocus = true
-            Task { @MainActor [weak controller] in
-                defer { self.restoringFocus = false }
-                try? await Task.sleep(for: .milliseconds(32))
-                guard let controller, controller.isEnabled, !controller.isLockScreenActive,
+            restoreTask = Task { @MainActor [weak controller] in
+                do { try await Task.sleep(for: .milliseconds(32)) } catch { return }
+                defer { self.restoreTask = nil }
+                guard let controller, controller.isEnabled, !OmniHyprLayers.shared.inOverview, !controller.isLockScreenActive,
                       !controller.isOverviewOpen(), !controller.isSystemModalFocusActive,
                       !controller.layoutRefreshController.workspaceSwipe.hasPresentation,
                       NSEvent.pressedMouseButtons == 0,

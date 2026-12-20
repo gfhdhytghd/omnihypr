@@ -67,7 +67,15 @@ enum KeyWindowEventRecord {
         bytes[declaredLengthOffset] = declaredLength
         bytes[eventTypeOffset] = eventType
         bytes[keyWindowFlagOffset] = keyWindowFlag
-        encode(farOffContentLocation, in: &bytes, at: windowLocationOffset)
+        if #available(macOS 27, *) {
+            // yabai window_manager_make_key_window (MIT, Åsmund Vikane).
+            // Keep both screen and window coordinates outside interactive content.
+            let outside = CGPoint(x: -1_000_000, y: -1_000_000)
+            encode(outside, in: &bytes, at: 0x10)
+            encode(outside, in: &bytes, at: windowLocationOffset)
+        } else {
+            encode(farOffContentLocation, in: &bytes, at: windowLocationOffset)
+        }
         encode(windowId, in: &bytes, at: windowIdOffset)
         return bytes
     }

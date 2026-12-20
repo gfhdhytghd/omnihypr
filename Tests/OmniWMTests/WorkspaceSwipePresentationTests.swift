@@ -8,6 +8,25 @@ import XCTest
 
 @MainActor
 final class WorkspaceSwipePresentationTests: XCTestCase {
+    func testMissionControlCancelsSlideAndBlocksNewPreviewsUntilExit() throws {
+        let (controller, swipe, monitor, source) = try fixture()
+        defer { swipe.cancelAll(reason: "test-complete") }
+        let next = try XCTUnwrap(controller.workspaceManager.nextWorkspaceInOrder(
+            on: monitor.id, from: source, wrapAround: true
+        ))
+        let distance = Double(TrackpadGestureIntent.recognitionThreshold)
+        _ = swipe.prepare(monitorId: monitor.id, timestamp: 1)
+        XCTAssertTrue(swipe.begin(axis: .horizontal, cumulative: distance, timestamp: 1))
+        swipe.setMissionControlActive(true)
+        XCTAssertFalse(swipe.hasPresentation)
+        XCTAssertFalse(swipe.prepare(monitorId: monitor.id, timestamp: 2))
+        XCTAssertNil(swipe.preparation)
+        XCTAssertFalse(swipe.begin(axis: .horizontal, cumulative: distance, timestamp: 2))
+        XCTAssertFalse(swipe.animateSwitch(to: next.id, on: monitor.id, isNext: true))
+        swipe.setMissionControlActive(false)
+        XCTAssertTrue(swipe.animateSwitch(to: next.id, on: monitor.id, isNext: true))
+    }
+
     func testSwipeAndKeyboardSlideExcludeOuterGapsOnlyWhenFullscreenDoes() throws {
         let (controller, swipe, monitor, source) = try fixture()
         defer { swipe.cancelAll(reason: "test-complete") }

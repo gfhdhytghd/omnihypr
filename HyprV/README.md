@@ -1,10 +1,12 @@
-# OmniWM HyprV
+# OmniHypr
 
 This branch builds on OmniWM v0.9.5. HyprV Input runs inside the window manager on its main run loop. There is no second mouse tap process. The optional integration is enabled by the presence of `~/.config/hyprv/integrated` at launch. It stays off while the standalone helper is running.
 
 ## Build and switch
 
 Use the upstream pinned Swift toolchain and verified GhosttyKit framework. Run `HyprV/build.sh --install` on an Apple silicon Mac. Installation checks the existing designated requirement before replacing the app in ~/Applications. A mismatch stops installation with exit code 78. The build reads a signing certificate SHA-1 fingerprint from `~/.config/hyprv/signing-identity` unless `SIGN_IDENTITY` is set. Without either setting it uses ad-hoc signing. With the fingerprint file present, upgrades also check the staged app’s permissions before replacing an existing installation.
+
+Signed Debug builds stage in `dist/debug/`. Ad-hoc builds use an additional `adhoc/` subdirectory so testing will not replace a signed release. A dirty working tree adds a short binary digest to the displayed revision.
 
 For a running integrated install, `HyprV/build.sh --install` requests a normal quit after signature and permission checks, waits for the restore catalog to flush, and reopens the replacement. Do not follow it with a second restart. The installer records the active workspace and managed focus in a temporary handoff file. Versions with viewport support add per-workspace scroll offsets on quit. The replacement consumes this file once within 90 seconds and skips offset restoration when the display geometry or window order changed. The regular OmniWM restore catalog handles window membership, column sizing and floating geometry.
 
@@ -41,6 +43,37 @@ HyprV waits for a workspace switch before sampling any windows. Four-finger cont
 
 ## Layout diagnostics and attribution
 
-Run `HyprV/doctor.swift` for a read-only front-to-back comparison of the visible workspace model with WindowServer. The tool reports process and window IDs, focus, and overlapping tiles above same-level floats. It omits titles and screenshots. A partial match means the snapshot is incomplete. Run `HyprV/doctor.swift --self-test` without a running WM.
+Run `HyprV/doctor.swift` for a read-only front-to-back comparison of the visible workspace model with WindowServer. The tool reports process and window IDs, focus, overlapping pairs and their front-to-back order. It omits titles and screenshots. Exit 0 requires a complete snapshot with at least one overlapping pair in the correct order and no inversions. Exit 1 reports an observed inversion. Exit 2 means no conclusion is possible, for example if the manager is stopped or some windows could not be matched. A single snapshot cannot rule out flicker or keyboard focus changes over time. See [desktop acceptance checks](DesktopAcceptance.zh-CN.md). Run `HyprV/doctor.swift --self-test` without a running WM.
 
 The raise/focus separation, launch identity check, and unread badge recognition follow [Spaceman](https://github.com/anomalyco/spaceman/tree/f51dfc2ea05279172133550dc539d425c6dfdf90) (Kit Langton, MIT, see `Resources/Licenses/Spaceman-LICENSE.txt`). HyprV limits title normalization to leading badge counters and rejects ambiguous badge matches. Its viewport handoff checks process launch dates before restoring focus or offsets.
+
+## macOS 27 and window ordering
+
+OmniHypr directly adapts the automatic layer policy, Mission Control space detection, Dock scripting addition model, and focus event coordinates from [yabai](https://github.com/asmvik/yabai) under its [MIT license](../Resources/Licenses/yabai-LICENSE.txt). The source references are `src/window_manager.c`, `src/mission_control.c`, `src/event_loop.c`, `src/misc/macros.h`, and `src/osax/`. The upstream changelog lists the Golden Gate changes under Unreleased after 7.1.25.
+
+The integrated manager requests the `below` sublevel (`-20`) for standard tiles sharing a workspace with floats and leaves related sheets, popovers, and native levels alone. It reads back the result and remembers only changes it owns. When the optional Dock scripting addition is loaded, `OmniHyprLayers` sends batched sublevel updates over `/tmp/omnihypr-dock-<uid>.socket` to `Dock.app`'s privileged SkyLight connection, and `Dock.app` automatically restores session-owned sublevels if OmniWM disconnects or exits. Without the Dock scripting addition (for example with full SIP enabled), direct sublevel writes work only for the owning process and rejected requests fall back cleanly to the existing focus and ordering path.
+
+### Optional Dock scripting addition (`omnihypr-dock-sa`)
+
+`HyprV/build.sh` bundles universal (`arm64` + `arm64e`) Dock scripting addition binaries into `OmniWM HyprV.app`:
+
+- `Contents/MacOS/omnihypr-dock-sa` — loader and diagnostic CLI
+- `Contents/Frameworks/libOmniHyprDockPayload.dylib` — Dock payload exposing a peer-UID-verified Unix socket scoped exclusively to window sublevel reads/writes
+
+To enable Dock-backed window layering on Apple Silicon:
+
+1. Partially disable SIP in macOS Recovery Mode (`csrutil enable --without fs --without debug --without nvram`) and enable third-party `arm64e` ABI (`sudo nvram boot-args=-arm64e_preview_abi`), then reboot.
+2. Check status:
+   ```bash
+   "$HOME/Applications/OmniWM HyprV.app/Contents/MacOS/omnihypr-dock-sa" status
+   ```
+3. Load the payload into the running `Dock.app` (idempotent; re-run after `Dock` restarts):
+   ```bash
+   sudo "$HOME/Applications/OmniWM HyprV.app/Contents/MacOS/omnihypr-dock-sa" load
+   ```
+4. Optional passwordless reload rule for `/etc/sudoers.d/omnihypr-dock-sa`:
+   ```bash
+   "$HOME/Applications/OmniWM HyprV.app/Contents/MacOS/omnihypr-dock-sa" print-sudoers
+   ```
+
+On macOS 27 the manager watches the creation and destruction of the Mission Control spaces named `SpacesBarWindowController`. While any of them remain active, it cancels workspace previews and suspends automatic restacking.

@@ -103,6 +103,47 @@ final class HyprVFloatingOrderTests: XCTestCase {
         ), [5, 3, 2])
     }
 
+    func testOnlyRepeatedInversionsCanStartFocusRecovery() {
+        let old = HyprVFloatingOrder.Move(window: 4, tile: 2)
+        let new = HyprVFloatingOrder.Move(window: 4, tile: 3)
+        XCTAssertTrue(HyprVFloatingOrder.confirmedMoves([old], after: []).isEmpty)
+        XCTAssertTrue(HyprVFloatingOrder.confirmedMoves([], after: [old]).isEmpty)
+        XCTAssertTrue(HyprVFloatingOrder.confirmedMoves([new], after: [old]).isEmpty)
+        XCTAssertEqual(HyprVFloatingOrder.confirmedMoves([old, new], after: [old]), [old])
+    }
+
+    func testCancelledPassCannotRestoreFocusAfterResume() throws {
+        var pass = HyprVFloatingOrder.OrderPass()
+        let old = try XCTUnwrap(pass.begin())
+        pass.invalidate()
+        let fresh = try XCTUnwrap(pass.begin())
+        XCTAssertEqual(pass.finish(old), .discarded)
+        XCTAssertEqual(pass.finish(fresh), .verify)
+        XCTAssertEqual(pass.finish(fresh), .discarded)
+    }
+
+    func testOrderingBurstCoalescesIntoOneFreshSample() throws {
+        var pass = HyprVFloatingOrder.OrderPass()
+        let ticket = try XCTUnwrap(pass.begin())
+        for _ in 0 ..< 20 { XCTAssertNil(pass.begin()) }
+        XCTAssertEqual(pass.finish(ticket), .resample)
+        let fresh = try XCTUnwrap(pass.begin())
+        XCTAssertEqual(pass.finish(fresh), .verify)
+    }
+
+    func testMissionControlResetDiscardsAllDisplayIDs() {
+        var state = GoldenGateOverview()
+        for id: UInt64 in [1, 2] { state.update(id: id, created: true, type: 3, name: "SpacesBarWindowController") }
+        XCTAssertTrue(state.active)
+        state.reset()
+        XCTAssertFalse(state.active)
+        state.update(id: 3, created: true, type: 3, name: "SpacesBarWindowController")
+        state.update(id: 1, created: false, type: 0, name: nil)
+        XCTAssertTrue(state.active)
+        state.update(id: 3, created: false, type: 0, name: nil)
+        XCTAssertFalse(state.active)
+    }
+
     private func window(
         _ id: UInt32,
         level: Int32 = 0,
