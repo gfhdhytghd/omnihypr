@@ -89,6 +89,9 @@ extension NiriLayoutEngine {
         state: inout ViewportState
     ) {
         assertSanctionedMutation()
+        if isHyprVEnabled(), let fullscreenWindow = transferred.windows.first(where: \.isFullscreen) {
+            _ = exitFullscreenWindows(in: workspaceId, except: fullscreenWindow.token)
+        }
         let workspaceState = ensureState(for: workspaceId)
         removeStaleNodes(for: transferred.windows, in: workspaceId)
         let root = workspaceState.root
@@ -125,6 +128,9 @@ extension NiriLayoutEngine {
         state: inout ViewportState
     ) {
         assertSanctionedMutation()
+        if isHyprVEnabled(), window.isFullscreen {
+            _ = exitFullscreenWindows(in: workspaceId, except: window.token)
+        }
         removeStaleNodes(for: [window], in: workspaceId)
         guard let column = findColumn(containing: target, in: workspaceId),
               let targetIndex = column.children.firstIndex(where: { $0 === target })

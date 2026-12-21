@@ -267,7 +267,8 @@ struct WorldView {
             guard masks.contains(where: { $0.key.monitorId == monitor.id }),
                   let workspace = controller.workspaceManager.activeWorkspaceOrFirst(on: monitor.id),
                   controller.workspaceManager.activeLayoutKind(for: workspace.id) == .niri,
-                  !hasPendingNativeFullscreenTransition(in: workspace.id)
+                  !hasPendingNativeFullscreenTransition(in: workspace.id),
+                  !(engine.isHyprVEnabled() && engine.activeFullscreenWindow(in: workspace.id) != nil)
             else { continue }
             if !navigationEnabled {
                 guard engine.hasProjectedColumns(in: workspace.id),

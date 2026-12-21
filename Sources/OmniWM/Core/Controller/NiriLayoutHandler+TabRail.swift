@@ -12,7 +12,8 @@ extension NiriLayoutHandler {
         var infos: [TabRailInfo] = []
         for monitor in controller.workspaceManager.monitors {
             guard let workspace = controller.workspaceManager.activeWorkspaceOrFirst(on: monitor.id),
-                  controller.workspaceManager.activeLayoutKind(for: workspace.id) == .niri
+                  controller.workspaceManager.activeLayoutKind(for: workspace.id) == .niri,
+                  !(engine.isHyprVEnabled() && engine.activeFullscreenWindow(in: workspace.id) != nil)
             else { continue }
 
             infos.append(contentsOf: niriTabRailInfos(
@@ -31,7 +32,9 @@ extension NiriLayoutHandler {
         mode: TabRailMode,
         showsSharedEdgePreviews: Bool = false
     ) -> [TabRailGeometryCommand] {
-        guard mode != .hidden else { return [] }
+        guard mode != .hidden,
+              !(engine.isHyprVEnabled() && engine.activeFullscreenWindow(in: workspaceId) != nil)
+        else { return [] }
         let columns = engine.columns(in: workspaceId)
         let columnSpan = columns.span
         var firstTabbedIndex = 0

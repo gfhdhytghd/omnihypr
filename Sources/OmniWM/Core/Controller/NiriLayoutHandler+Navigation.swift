@@ -17,6 +17,12 @@ extension NiriLayoutHandler {
         else {
             return recoverNeighborSelection(in: wsId, engine: engine, controller: controller, state: &state)
         }
+        if engine.isHyprVEnabled(),
+           let fullscreenWindow = engine.activeFullscreenWindow(in: wsId),
+           currentNode === fullscreenWindow
+        {
+            return false
+        }
 
         guard let monitor = controller.workspaceManager.monitor(for: wsId) else { return false }
         let geometry = controller.niriInteractionGeometry(for: monitor)

@@ -27,6 +27,18 @@ extension NiriLayoutHandler {
     ) {
         guard let controller, let engine = controller.niriEngine else { return }
 
+        if engine.isHyprVEnabled(),
+           let windowNode = node as? NiriWindow,
+           !windowNode.isFullscreen,
+           engine.exitFullscreenWindows(in: workspaceId, except: windowNode.token)
+        {
+            state.fullscreenViewportRestore = nil
+            controller.publishManagedFullscreenChange()
+            if !options.layoutRefresh {
+                requestLayoutCommandRelayout(in: workspaceId)
+            }
+        }
+
         state.selectedNodeId = node.id
         state.clickFocusedNodeId = options.clickFocusWithoutScrolling ? node.id : nil
         let usesSingleWindowFit = engine.singleWindowLayoutContext(in: workspaceId) != nil

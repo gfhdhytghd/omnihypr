@@ -211,6 +211,9 @@ extension NiriLayoutEngine {
         case .horizontal: context.area.workingFrame.width * 0.25
         case .vertical: context.area.workingFrame.height * 0.25
         }
+        let fullscreenColumnIndex = isHyprVEnabled()
+            ? columns.firstIndex { $0.windows.contains(where: \.isFullscreen) }
+            : nil
         return NiriColumnLayoutPass(
             context: context,
             viewport: NiriLayoutViewport(
@@ -222,7 +225,8 @@ extension NiriLayoutEngine {
             selectedNodeId: selection.state.selectedNodeId,
             isSettled: sampling.isSettled,
             tuckContentFrame: sampling.isSettled || sampling.tucksStationaryEdges
-                ? settledContentFrame(context: context, activeSpan: activeColumn.span) : nil
+                ? settledContentFrame(context: context, activeSpan: activeColumn.span) : nil,
+            fullscreenColumnIndex: fullscreenColumnIndex
         )
     }
 
@@ -265,11 +269,16 @@ extension NiriLayoutEngine {
                 )
         )
         if pass.context.recordsPresentationGeometry {
-            column.column.edgeHiddenFrame = visibility.isEdgeHidden ? visibility.visibleRect : nil
-            if case .hidden = visibility.state {
+            if let fullscreenColumnIndex = pass.fullscreenColumnIndex, index != fullscreenColumnIndex {
+                column.column.edgeHiddenFrame = nil
                 column.column.isParked = true
             } else {
-                column.column.isParked = false
+                column.column.edgeHiddenFrame = visibility.isEdgeHidden ? visibility.visibleRect : nil
+                if case .hidden = visibility.state {
+                    column.column.isParked = true
+                } else {
+                    column.column.isParked = false
+                }
             }
         }
         let renderedRect = renderedColumnFrame(column, at: index, visibility: visibility, pass: pass, result: &result)
@@ -288,7 +297,7 @@ extension NiriLayoutEngine {
             ),
             result: &result.frames
         )
-        if visibility.isEdgeHidden {
+        if visibility.isEdgeHidden, pass.fullscreenColumnIndex == nil {
             recordEdgeHiddenFrames(column, visibility: visibility, pass: pass, result: &result.edgeHiddenFrames)
         }
     }
@@ -330,6 +339,34 @@ extension NiriLayoutEngine {
         let layoutArea = pass.context.area
         let orientation = pass.context.orientation
         let visibilityRect = visibility.visibleRect
+        if let fullscreenColumnIndex = pass.fullscreenColumnIndex {
+            if idx != fullscreenColumnIndex {
+                let hiddenEdge: AxisHideEdge = idx < fullscreenColumnIndex ? .minimum : .maximum
+                let windowSpan = projectedColumn.windows.span
+                for index in windowSpan.indices {
+                    result.hiddenHandles[windowSpan[index].token] = hiddenEdge.encodedHideSide
+                }
+                return layoutArea.hiddenRenderedContainerRect(
+                    canonicalRect: visibility.canonicalRect,
+                    edge: hiddenEdge,
+                    orientation: orientation,
+                    hiddenPlacementMonitor: pass.context.hiddenPlacementMonitor,
+                    hiddenPlacementMonitors: pass.context.hiddenPlacementMonitors
+                )
+            }
+            if projectedColumn.windows.count > 1 {
+                let parkEdge = layoutArea.hiddenEdge(
+                    for: visibilityRect,
+                    fallback: idx == 0 ? .minimum : .maximum,
+                    orientation: orientation
+                )
+                let windowSpan = projectedColumn.windows.span
+                for index in windowSpan.indices where !windowSpan[index].isFullscreen {
+                    result.hiddenHandles[windowSpan[index].token] = parkEdge.encodedHideSide
+                }
+            }
+            return visibilityRect
+        }
         let renderedContainerRect: CGRect
         switch visibility.state {
         case .visible:

@@ -78,4 +78,5 @@ struct NiriColumnLayoutPass {
     let selectedNodeId: NodeId?
     let isSettled: Bool
     let tuckContentFrame: CGRect?
+    var fullscreenColumnIndex: Int? = nil
 }

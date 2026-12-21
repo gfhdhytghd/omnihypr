@@ -60,6 +60,12 @@ extension NiriLayoutEngine {
             return nil
         }
 
+        let existingTargetFullscreen = isHyprVEnabled()
+            ? activeFullscreenWindow(in: targetWorkspaceId)
+            : nil
+        if isHyprVEnabled(), window.isFullscreen {
+            _ = exitFullscreenWindows(in: targetWorkspaceId, except: window.token)
+        }
         let targetColumn: NiriContainer
         if let existingColumn = claimEmptyColumnIfWorkspaceEmpty(in: targetWorkspaceState.root) {
             targetColumn = existingColumn
@@ -72,7 +78,11 @@ extension NiriLayoutEngine {
         targetColumn.appendChild(window)
         targetWorkspaceState.index(window)
 
-        targetState.selectedNodeId = window.id
+        if let existingTargetFullscreen, !window.isFullscreen {
+            targetState.selectedNodeId = existingTargetFullscreen.id
+        } else {
+            targetState.selectedNodeId = window.id
+        }
 
         return WorkspaceMoveResult(
             newFocusNodeId: sourceState.selectedNodeId,
@@ -123,6 +133,14 @@ extension NiriLayoutEngine {
 
         cancelInteractions(for: Set(movedWindows.map(\.id)), in: sourceWorkspaceId)
 
+        let existingTargetFullscreen = isHyprVEnabled()
+            ? activeFullscreenWindow(in: targetWorkspaceId)
+            : nil
+        let movedFullscreen = isHyprVEnabled() ? movedWindows.first(where: \.isFullscreen) : nil
+        if let movedFullscreen {
+            _ = exitFullscreenWindows(in: targetWorkspaceId, except: movedFullscreen.token)
+        }
+
         column.detach()
         if let sourceColumnIndex, sourceColumnIndex < sourceState.activeColumnIndex {
             sourceState.activeColumnIndex -= 1
@@ -138,7 +156,11 @@ extension NiriLayoutEngine {
 
         sourceState.selectedNodeId = fallbackSelection
 
-        targetState.selectedNodeId = column.firstChild()?.id
+        if let existingTargetFullscreen, movedFullscreen == nil {
+            targetState.selectedNodeId = existingTargetFullscreen.id
+        } else {
+            targetState.selectedNodeId = column.firstChild()?.id
+        }
 
         let firstWindowToken = movedWindows.first?.token
 

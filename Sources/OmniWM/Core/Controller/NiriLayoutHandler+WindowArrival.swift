@@ -26,6 +26,13 @@ extension NiriLayoutHandler {
            snapshot.isActiveWorkspace
         {
             let isTabLocalArrival = insertion.tabLocalTokens.contains(newToken)
+            if pass.engine.isHyprVEnabled(),
+               !newNode.isFullscreen,
+               pass.engine.exitFullscreenWindows(in: pass.wsId, except: newNode.token)
+            {
+                state.fullscreenViewportRestore = nil
+                controller?.publishManagedFullscreenChange()
+            }
             if pass.engine.isLiveColumnMoveActive(in: pass.wsId) {
                 MouseTrace.record("niri arrival during live drag ws=\(pass.wsId) token=\(TraceFormat.token(newToken))")
             }

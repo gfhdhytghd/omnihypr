@@ -129,11 +129,14 @@ extension MouseEventHandler {
         }
     }
 
-    private func advanceMouseWheelColumn(
+    func advanceMouseWheelColumn(
         step: Int, engine: NiriLayoutEngine, columns: [NiriProjectedColumn], context: NiriInteractionContext,
         viewportState: inout ViewportState
     ) -> Bool {
         guard let controller else { return false }
+        if engine.isHyprVEnabled(), engine.activeFullscreenWindow(in: context.workspaceId) != nil {
+            return false
+        }
         let activeColumnIndex = engine.projectedActiveColumnIndex(
             state: viewportState,
             columns: columns,

@@ -15,7 +15,8 @@ extension NiriLayoutHandler {
               let engine = controller.niriEngine,
               controller.workspaceManager.activeWorkspace(on: monitor.id)?.id == workspaceId,
               controller.workspaceManager.activeLayoutKind(for: workspaceId) == .niri,
-              !controller.workspaceManager.animationDriver.trackpadGestureActive(in: workspaceId)
+              !controller.workspaceManager.animationDriver.trackpadGestureActive(in: workspaceId),
+              !(engine.isHyprVEnabled() && engine.activeFullscreenWindow(in: workspaceId) != nil)
         else { return false }
 
         let manager = controller.workspaceManager

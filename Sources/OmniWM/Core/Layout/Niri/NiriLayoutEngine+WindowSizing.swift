@@ -22,6 +22,34 @@ extension NiriLayoutEngine {
         return usableHeight / totalWeight
     }
 
+    func activeFullscreenWindow(in workspaceId: WorkspaceDescriptor.ID) -> NiriWindow? {
+        for column in projectedColumns(in: workspaceId) {
+            if let window = column.windows.first(where: \.isFullscreen) {
+                return window
+            }
+        }
+        return nil
+    }
+
+    @discardableResult
+    func exitFullscreenWindows(
+        in workspaceId: WorkspaceDescriptor.ID,
+        except keep: WindowToken? = nil
+    ) -> Bool {
+        assertSanctionedMutation()
+        guard let root = root(for: workspaceId) else { return false }
+        var exited = false
+        for window in root.allWindows where window.isFullscreen && window.token != keep {
+            if let savedHeight = window.savedHeight {
+                window.height = savedHeight
+                window.savedHeight = nil
+            }
+            setSizingMode(.normal, for: window)
+            exited = true
+        }
+        return exited
+    }
+
     @discardableResult
     func toggleFullscreen(
         _ window: NiriWindow,
@@ -30,6 +58,9 @@ extension NiriLayoutEngine {
     ) -> Bool {
         assertSanctionedMutation()
         if window.sizingMode != .fullscreen {
+            if isHyprVEnabled() {
+                _ = exitFullscreenWindows(in: context.workspaceId, except: window.token)
+            }
             if window.sizingMode == .normal {
                 window.savedHeight = window.height
                 state.fullscreenViewportRestore = NiriFullscreenViewportRestore(

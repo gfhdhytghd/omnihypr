@@ -20,6 +20,9 @@ extension MouseEventHandler {
         timestamp: TimeInterval = CACurrentMediaTime()
     ) {
         guard let controller else { return }
+        if engine.isHyprVEnabled(), engine.activeFullscreenWindow(in: wsId) != nil {
+            return
+        }
         let geometry = controller.niriInteractionGeometry(for: monitor)
         let driver = controller.workspaceManager.animationDriver
         let context = NiriInteractionContext(

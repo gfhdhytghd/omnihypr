@@ -144,6 +144,13 @@ extension NiriLayoutHandler {
             onNoTarget?()
             return
         }
+        if engine.isHyprVEnabled(),
+           let fullscreenWindow = engine.activeFullscreenWindow(in: wsId),
+           currentNode === fullscreenWindow
+        {
+            onNoTarget?()
+            return
+        }
 
         let gap = controller.innerGap(for: monitor)
         let workingFrame = controller.niriWorkingFrame(for: monitor)
