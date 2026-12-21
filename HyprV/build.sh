@@ -100,4 +100,8 @@ if [[ ${1:-} == --install ]]; then
         open -g "$dest"
     fi
     echo "Installed $dest"
+    if [[ -f /etc/sudoers.d/omnihypr-dock-sa ]] && ! sudo -n "$dest/Contents/MacOS/omnihypr-dock-sa" load >/dev/null 2>&1; then
+        echo "Note: omnihypr-dock-sa SHA-256 changed; refresh /etc/sudoers.d/omnihypr-dock-sa for passwordless auto-load:" >&2
+        echo "  \"$dest/Contents/MacOS/omnihypr-dock-sa\" print-sudoers | sudo tee /etc/sudoers.d/omnihypr-dock-sa >/dev/null" >&2
+    fi
 fi
