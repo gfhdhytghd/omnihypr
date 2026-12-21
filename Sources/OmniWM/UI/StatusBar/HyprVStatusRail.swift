@@ -10,18 +10,35 @@ struct HyprVStatusSlot: Equatable, Sendable {
     let label: String
     let value: String
     let title: String
+    let ordinal: Int
+    let isInputSource: Bool
 
-    init(frame: CGRect, pid: pid_t, identifier: String, label: String, value: String, title: String = "") {
+    init(
+        frame: CGRect,
+        pid: pid_t,
+        identifier: String,
+        label: String,
+        value: String,
+        title: String = "",
+        ordinal: Int = 0,
+        isInputSource: Bool = false
+    ) {
         self.frame = frame
         self.pid = pid
         self.identifier = identifier
         self.label = label
         self.value = value
         self.title = title
+        self.ordinal = ordinal
+        self.isInputSource = isInputSource
     }
 
     var isActivity: Bool { identifier.hasPrefix("live-activity-pill-") }
     var isClock: Bool { identifier.hasSuffix(".clock") }
+    var isBattery: Bool { identifier.lowercased().split(separator: ".").last == "battery" }
+    var isOverflowIndicator: Bool {
+        identifier == "menu-bar-overflow-indicator" || identifier == "menu-bar-overflow-indicator-expanded"
+    }
 
     static func formattedTitle(_ raw: String) -> String {
         raw.replacingOccurrences(of: "\r\n", with: "\n")
@@ -38,33 +55,207 @@ struct HyprVStatusSlot: Equatable, Sendable {
         guard !title.isEmpty else { return nil }
         return width >= 38 || title.count <= 4 ? title : nil
     }
+
+    var batteryPercentageText: String? {
+        guard isBattery else { return nil }
+        let digits = value.drop(while: { !$0.isNumber }).prefix(while: { $0.isNumber })
+        guard !digits.isEmpty, let percent = Int(digits), (0 ... 100).contains(percent) else { return nil }
+        return "\(percent)%"
+    }
+
+    static func inputSourceBadge(for raw: String) -> String? {
+        let text = formattedTitle(raw)
+        guard !text.isEmpty else { return nil }
+        let lower = text.lowercased()
+        if text.contains("双拼") { return "双" }
+        if text.contains("五笔") { return "五" }
+        if text.contains("仓颉") { return "仓" }
+        if text.contains("注音") { return "注" }
+        if text.contains("拼音") || text.contains("简体") || text.contains("中文") { return "拼" }
+        if text.contains("搜狗") { return "搜" }
+        if text.contains("微信") { return "微" }
+        if text.contains("鼠须管") || lower.contains("squirrel") || lower.contains("rime") { return "鼠" }
+        if text.contains("日") || lower.contains("hiragana") || lower.contains("japanese") || lower.contains("kana") {
+            return "あ"
+        }
+        if text.contains("韩") || lower.contains("korean") || lower.contains("hangul") { return "한" }
+        if text == "ABC" || lower.contains("u.s.") || lower.contains("english") || lower.contains("british")
+            || lower.contains("australian") || lower.contains("canadian") || lower.contains("romaji")
+        {
+            return "ABC"
+        }
+        if text.contains("输入法") { return "拼" }
+        return String(text.prefix(3))
+    }
+
+    var inputBadge: String? {
+        if isInputSource {
+            return Self.inputSourceBadge(for: label.isEmpty ? title : label)
+        }
+        if label.contains("拼音") || label.contains("输入法") || label == "ABC" || label.contains("U.S.") {
+            return Self.inputSourceBadge(for: label)
+        }
+        return nil
+    }
+
+    static func enclosingAppURL(for bundleURL: URL) -> URL? {
+        var candidate = bundleURL
+        var outermost: URL?
+        while candidate.path != "/" {
+            if candidate.pathExtension == "app" {
+                outermost = candidate
+            }
+            candidate.deleteLastPathComponent()
+        }
+        return outermost
+    }
+
+    static func bundleHasExplicitIcon(_ bundleURL: URL) -> Bool {
+        guard let info = Bundle(url: bundleURL)?.infoDictionary else { return false }
+        if let file = info["CFBundleIconFile"] as? String, !file.isEmpty { return true }
+        if let name = info["CFBundleIconName"] as? String, !name.isEmpty { return true }
+        return false
+    }
+
+    @MainActor
+    static func resolvedAppPresentation(for pid: pid_t) -> (name: String, icon: NSImage?)? {
+        guard let app = NSRunningApplication(processIdentifier: pid),
+              !app.isTerminated,
+              app.bundleIdentifier != "com.apple.MenuBarAgent"
+        else { return nil }
+        if let url = app.bundleURL, !bundleHasExplicitIcon(url),
+           let parent = enclosingAppURL(for: url), parent != url
+        {
+            let parentName = FileManager.default.displayName(atPath: parent.path)
+                .replacingOccurrences(of: ".app", with: "", options: [.anchored, .backwards])
+            let name = parentName.isEmpty ? (app.localizedName ?? app.bundleIdentifier ?? "Application") : parentName
+            return (name: name, icon: NSWorkspace.shared.icon(forFile: parent.path))
+        }
+        let name = app.localizedName ?? app.bundleIdentifier ?? "Application"
+        return (name: name, icon: app.icon)
+    }
+
     var symbol: String? {
-        if identifier.hasPrefix("av-module-pill-") { return "video.fill" }
-        switch identifier.lowercased().split(separator: ".").last {
-        case "wifi": return label.contains("未接入") || label.contains("关闭") ? "wifi.slash" : "wifi"
+        let lowerId = identifier.lowercased()
+        let lowerLabel = label.lowercased()
+        let lowerValue = value.lowercased()
+        if lowerId.hasPrefix("av-module-pill-") {
+            if lowerId.contains("mic") || lowerLabel.contains("麦克风") || lowerLabel.contains("microphone") {
+                return "mic.fill"
+            }
+            return "video.fill"
+        }
+        switch lowerId.split(separator: ".").last {
+        case "wifi":
+            if label.contains("未接入") || label.contains("关闭")
+                || lowerLabel.contains("off") || lowerLabel.contains("not connected")
+                || lowerLabel.contains("disconnected")
+            {
+                return "wifi.slash"
+            }
+            return "wifi"
         case "battery":
-            if value.contains("正在充电") || value.lowercased().contains("charging") { return "battery.100.bolt" }
-            let percent = Int(value.prefix(while: { $0.isNumber })) ?? 100
+            if value.contains("正在充电") || lowerValue.contains("charging") { return "battery.100.bolt" }
+            let digits = value.drop(while: { !$0.isNumber }).prefix(while: { $0.isNumber })
+            let percent = Int(digits) ?? 100
             return "battery.\(min(4, max(0, (percent + 12) / 25)) * 25)"
         case "controlcenter": return "switch.2"
         case "focusmode": return "moon.fill"
-        case "volume", "sound": return "speaker.wave.2.fill"
+        case "volume", "sound":
+            if label.contains("静音") || value.contains("静音")
+                || lowerLabel.contains("muted") || lowerValue.contains("muted")
+                || lowerValue == "0%" || lowerValue == "0"
+            {
+                return "speaker.slash.fill"
+            }
+            return "speaker.wave.2.fill"
         case "display": return "display"
         case "bluetooth": return "wave.3.right"
         case "spotlight": return "magnifyingglass"
+        case "siri": return "sparkles"
+        case "airdrop": return "dot.radiowaves.left.and.right"
+        case "nowplaying": return "music.note"
+        case "screenmirroring", "airplay": return "rectangle.on.rectangle"
+        case "timemachine": return "clock.arrow.circlepath"
+        case "vpn": return "lock.shield"
+        case "keyboardbrightness": return "light.max"
+        case "accessibility", "hearing": return "accessibility"
+        case "userswitcher", "fastuserswitching": return "person.crop.circle"
+        case "weather": return "cloud.sun.fill"
+        case "stagemanager": return "squares.leading.rectangle"
         case "menu-bar-overflow-indicator": return "chevron.left.2"
         case "menu-bar-overflow-indicator-expanded": return "chevron.right.2"
         default: return nil
         }
     }
 
+    var avIndicatorColor: NSColor? {
+        let lowerId = identifier.lowercased()
+        guard lowerId.hasPrefix("av-module-pill-") else { return nil }
+        let lowerLabel = label.lowercased()
+        if lowerId.contains("mic") || lowerLabel.contains("麦克风") || lowerLabel.contains("microphone") {
+            return .systemOrange
+        }
+        return .systemBlue
+    }
+
+    nonisolated private static func fallbackExtrasTitle(pid: pid_t, frame: CGRect) -> String {
+        let app = MenuBarItemLocator.bounded(AXUIElementCreateApplication(pid))
+        var extrasRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, "AXExtrasMenuBar" as CFString, &extrasRef) == .success,
+              let extras = extrasRef, CFGetTypeID(extras) == AXUIElementGetTypeID()
+        else { return "" }
+        var childrenRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(
+            MenuBarItemLocator.bounded(extras as! AXUIElement),
+            kAXChildrenAttribute as CFString,
+            &childrenRef
+        ) == .success, let children = childrenRef as? [AXUIElement], !children.isEmpty
+        else { return "" }
+        let target: AXUIElement?
+        if children.count == 1 {
+            target = children[0]
+        } else {
+            target = children.first { child in
+                guard let childFrame = MenuBarItemLocator.frame(of: MenuBarItemLocator.bounded(child)) else {
+                    return false
+                }
+                return abs(childFrame.minX - frame.minX) <= 2 && abs(childFrame.width - frame.width) <= 2
+            }
+        }
+        guard let target else { return "" }
+        let keys = [kAXTitleAttribute, kAXValueAttribute, kAXChildrenAttribute] as CFArray
+        var valuesRef: CFArray?
+        guard AXUIElementCopyMultipleAttributeValues(
+            MenuBarItemLocator.bounded(target), keys, [], &valuesRef
+        ) == .success, let fields = valuesRef as? [Any], fields.count == 3 else { return "" }
+        let direct = formattedTitle((fields[0] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? (fields[1] as? String ?? ""))
+        if !direct.isEmpty { return direct }
+        var texts: [String] = []
+        for child in (fields[2] as? [AXUIElement] ?? []).prefix(4) {
+            let subKeys = [kAXRoleAttribute, kAXTitleAttribute, kAXValueAttribute] as CFArray
+            var subRef: CFArray?
+            guard AXUIElementCopyMultipleAttributeValues(
+                MenuBarItemLocator.bounded(child), subKeys, [], &subRef
+            ) == .success, let sub = subRef as? [Any], sub.count == 3,
+                  (sub[0] as? String) == kAXStaticTextRole
+            else { continue }
+            let piece = formattedTitle((sub[2] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? (sub[1] as? String ?? ""))
+            if !piece.isEmpty { texts.append(piece) }
+        }
+        return texts.joined(separator: "\n")
+    }
+
     nonisolated static func snapshot() -> [Self] {
         guard let agent = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.MenuBarAgent")
             .first?.processIdentifier else { return [] }
+        let inputAgent = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.TextInputMenuAgent")
+            .first?.processIdentifier
         let tree = NativeMenuBarOverflow.Tree<AXUIElement>.live(pid: agent)
         let keys = [kAXRoleAttribute, kAXIdentifierAttribute, kAXDescriptionAttribute,
                     kAXValueAttribute, kAXTitleAttribute, kAXChildrenAttribute] as CFArray
         var slots: [Self] = []
+        var ordinalByPID: [pid_t: Int] = [:]
         func visit(_ element: AXUIElement, depth: Int) {
             guard depth <= 3 else { return }
             var owner: pid_t = 0
@@ -79,14 +270,42 @@ struct HyprVStatusSlot: Equatable, Sendable {
                 return
             }
             guard let frame = tree.frame(element), frame.width >= 8, frame.height > 0, frame.height <= 48 else { return }
+            let ordinal = ordinalByPID[owner, default: 0]
+            ordinalByPID[owner] = ordinal + 1
+            let isInput = owner == inputAgent || id.lowercased().contains("textinput")
             let label = fields[2] as? String ?? ""
             let rawValue = fields[3] as? String ?? ""
-            let value = id.hasSuffix(".battery") || id.hasSuffix(".clock") ? rawValue : ""
             let rawTitle = fields[4] as? String ?? ""
-            let title = owner != agent ? Self.formattedTitle(rawTitle.isEmpty ? rawValue : rawTitle) : ""
+            let lowerId = id.lowercased()
+            let value: String
+            if lowerId.hasSuffix(".clock") {
+                value = rawValue.isEmpty ? rawTitle : rawValue
+            } else if lowerId.hasSuffix(".battery") || lowerId.hasSuffix(".sound") || lowerId.hasSuffix(".volume") {
+                value = rawValue
+            } else {
+                value = ""
+            }
+            var title = ""
+            if owner != agent && !isInput {
+                title = Self.formattedTitle(rawTitle.isEmpty ? rawValue : rawTitle)
+                if title.isEmpty && frame.width >= 38 {
+                    title = Self.fallbackExtrasTitle(pid: owner, frame: frame)
+                }
+            } else if isInput {
+                title = Self.formattedTitle(rawTitle)
+            }
             // Retain only the fields needed for rendering, never app tooltip contents.
-            let description = owner == agent || label.contains("拼音") || label == "ABC" ? label : ""
-            slots.append(Self(frame: frame, pid: owner, identifier: id, label: description, value: value, title: title))
+            let description = owner == agent || isInput || label.contains("拼音") || label == "ABC" ? label : ""
+            slots.append(Self(
+                frame: frame,
+                pid: owner,
+                identifier: id,
+                label: description,
+                value: value,
+                title: title,
+                ordinal: ordinal,
+                isInputSource: isInput
+            ))
         }
         for window in tree.menuBars() {
             for item in tree.children(window) { visit(item, depth: 1) }
@@ -99,7 +318,9 @@ struct HyprVStatusSlot: Equatable, Sendable {
             $0.identifier == "menu-bar-overflow-indicator" && region.contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY))
         }) else { return [] }
         return slots.filter {
-            $0.identifier.isEmpty && region.contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) && $0.frame.midX < arrow.frame.maxX
+            !$0.isActivity && !$0.isOverflowIndicator
+                && region.contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY))
+                && $0.frame.midX < arrow.frame.maxX
         }
     }
 
@@ -109,7 +330,7 @@ struct HyprVStatusSlot: Equatable, Sendable {
         let edge = bar.first { $0.identifier == "menu-bar-overflow-indicator" }?.frame.maxX
         return bar.filter { slot in
             if slot.isActivity { return false }
-            guard let edge, slot.identifier.isEmpty else { return true }
+            guard let edge, !slot.isOverflowIndicator else { return true }
             return slot.frame.midX >= edge
         }
     }
@@ -143,17 +364,24 @@ private final class HyprVStatusView: NSView {
             if slot.isClock {
                 drawText(slot.value.isEmpty ? clock.string(from: Date()) : slot.value, in: cell, size: 13)
             } else if let icon = slot.symbol {
-                drawSymbol(icon, in: cell, size: icon.hasPrefix("battery") ? 17 : 14)
-                if slot.identifier.hasPrefix("av-module-pill-") {
-                    NSColor.systemBlue.setFill()
+                if let percent = slot.batteryPercentageText, cell.width >= 48 {
+                    let symbolRect = CGRect(x: cell.maxX - 24, y: cell.minY, width: 22, height: cell.height)
+                    let textRect = CGRect(x: cell.minX + 2, y: cell.minY, width: cell.width - 27, height: cell.height)
+                    drawSymbol(icon, in: symbolRect, size: 16)
+                    if let fitted = fittedLine(percent, maxWidth: textRect.width, maxSize: 11.5, minSize: 9) {
+                        let size = fitted.size()
+                        fitted.draw(at: CGPoint(x: textRect.maxX - size.width, y: textRect.midY - size.height / 2))
+                    }
+                } else {
+                    drawSymbol(icon, in: cell, size: icon.hasPrefix("battery") ? 17 : 14)
+                }
+                if let dotColor = slot.avIndicatorColor {
+                    dotColor.setFill()
                     NSBezierPath(ovalIn: CGRect(x: cell.midX + 10, y: cell.midY + 5, width: 5, height: 5)).fill()
                 }
-            } else if slot.label.contains("拼音") || slot.label.contains("输入法") {
-                drawText("拼", in: cell, size: 13)
-            } else if slot.label == "ABC" || slot.label.contains("U.S.") {
-                drawText("ABC", in: cell, size: 10)
-            } else if let app = NSRunningApplication(processIdentifier: slot.pid),
-                      app.bundleIdentifier != "com.apple.MenuBarAgent" {
+            } else if let badge = slot.inputBadge {
+                drawText(badge, in: cell, size: badge.count == 1 ? 13 : 10)
+            } else if let app = HyprVStatusSlot.resolvedAppPresentation(for: slot.pid) {
                 if let text = slot.displayText(forWidth: cell.width) {
                     drawStatusItem(text: text, icon: app.icon, in: cell)
                 } else if let icon = app.icon {
@@ -293,9 +521,11 @@ private final class HyprVTrayButton: NSView {
         icons.spacing = 3
         icons.edgeInsets = NSEdgeInsets(top: 3, left: 7, bottom: 3, right: 7)
         for (index, slot) in shown.enumerated() {
-            guard let app = NSRunningApplication(processIdentifier: slot.pid), !app.isTerminated,
-                  let image = app.icon?.copy() as? NSImage else { continue }
-            let baseTitle = app.localizedName ?? app.bundleIdentifier ?? "Application"
+            let resolved = HyprVStatusSlot.resolvedAppPresentation(for: slot.pid)
+            let fallbackSymbol = NSImage(systemSymbolName: slot.symbol ?? "circle.grid.2x2.fill", accessibilityDescription: nil)?
+                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 16, weight: .medium).applying(.init(paletteColors: [.white])))
+            guard let image = (resolved?.icon?.copy() as? NSImage) ?? fallbackSymbol else { continue }
+            let baseTitle = resolved?.name ?? (slot.inputBadge ?? (slot.label.isEmpty ? "Application" : slot.label))
             let title = slot.title.isEmpty ? baseTitle : "\(baseTitle) (\(slot.title))"
             image.size = NSSize(width: 24, height: 24)
             let button = NSButton(image: image, target: self, action: #selector(choose(_:)))
@@ -326,7 +556,15 @@ private final class HyprVTrayButton: NSView {
             let index = MenuBarItemLocator.HostedItemIndex()
             guard let items = index.items(for: slot.pid) else { return }
             let matches = items.filter { $0.frame == slot.frame }
-            guard let item = matches.count == 1 ? matches.first : (items.count == 1 ? items.first : nil) else { return }
+            let item: MenuBarItemLocator.MenuBarItemElement?
+            if matches.count == 1 {
+                item = matches[0]
+            } else if items.indices.contains(slot.ordinal) {
+                item = items[slot.ordinal]
+            } else {
+                item = items.first
+            }
+            guard let item else { return }
             let element = MenuBarItemLocator.bounded(item.element)
             if AXUIElementPerformAction(element, kAXPressAction as CFString) == .actionUnsupported {
                 AXUIElementPerformAction(element, kAXShowMenuAction as CFString)

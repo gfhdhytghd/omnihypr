@@ -189,4 +189,58 @@ final class HyprVMenuStripTests: XCTestCase {
         )
         XCTAssertEqual(shortTextSlot.displayText(forWidth: 30), "99%")
     }
+
+    func testStatusRailHandlesCollapsedIdentifiedAppsHelperIconsInputSourcesAndSystemControls() {
+        let region = CGRect(x: 645, y: 0, width: 825, height: 33)
+        let arrow = HyprVStatusSlot(
+            frame: CGRect(x: 979, y: 4, width: 18, height: 25),
+            pid: 1, identifier: "menu-bar-overflow-indicator", label: "", value: ""
+        )
+        let collapsedIdentified = HyprVStatusSlot(
+            frame: CGRect(x: 961, y: 4, width: 32, height: 25),
+            pid: 99, identifier: "Item-0", label: "", value: ""
+        )
+        let visibleItem = HyprVStatusSlot(
+            frame: CGRect(x: 1020, y: 4, width: 80, height: 25),
+            pid: 100, identifier: "com.example.speed", label: "", value: "", title: "42 KB/s"
+        )
+        XCTAssertEqual(HyprVStatusSlot.extras([collapsedIdentified, arrow, visibleItem], in: region), [collapsedIdentified])
+        XCTAssertEqual(HyprVStatusSlot.visible([collapsedIdentified, arrow, visibleItem], in: region), [arrow, visibleItem])
+
+        let helperURL = URL(fileURLWithPath: "/Applications/Quantumult X.app/Contents/PlugIns/Quantumult X Tunnel.appex/Contents/PlugIns/Quantumult X Launch Helper.app")
+        XCTAssertEqual(HyprVStatusSlot.enclosingAppURL(for: helperURL)?.path, "/Applications/Quantumult X.app")
+
+        XCTAssertEqual(HyprVStatusSlot.inputSourceBadge(for: "双拼 - 简体"), "双")
+        XCTAssertEqual(HyprVStatusSlot.inputSourceBadge(for: "五笔型"), "五")
+        XCTAssertEqual(HyprVStatusSlot.inputSourceBadge(for: "鼠须管"), "鼠")
+        XCTAssertEqual(HyprVStatusSlot.inputSourceBadge(for: "Hiragana"), "あ")
+        XCTAssertEqual(HyprVStatusSlot.inputSourceBadge(for: "Korean 2-Set"), "한")
+        XCTAssertEqual(HyprVStatusSlot.inputSourceBadge(for: "British"), "ABC")
+
+        let battery = HyprVStatusSlot(
+            frame: CGRect(x: 1180, y: 4, width: 64, height: 25),
+            pid: 1, identifier: "com.apple.menuextra.battery", label: "", value: "86%，正在充电"
+        )
+        XCTAssertEqual(battery.symbol, "battery.100.bolt")
+        XCTAssertEqual(battery.batteryPercentageText, "86%")
+
+        let wifiOff = HyprVStatusSlot(
+            frame: CGRect(x: 1150, y: 4, width: 22, height: 25),
+            pid: 1, identifier: "com.apple.menuextra.wifi", label: "Wi-Fi, Off", value: ""
+        )
+        XCTAssertEqual(wifiOff.symbol, "wifi.slash")
+
+        let muted = HyprVStatusSlot(
+            frame: CGRect(x: 1120, y: 4, width: 22, height: 25),
+            pid: 1, identifier: "com.apple.menuextra.sound", label: "Sound", value: "0%"
+        )
+        XCTAssertEqual(muted.symbol, "speaker.slash.fill")
+
+        let micPill = HyprVStatusSlot(
+            frame: CGRect(x: 1090, y: 4, width: 26, height: 25),
+            pid: 1, identifier: "av-module-pill-mic", label: "Microphone", value: ""
+        )
+        XCTAssertEqual(micPill.symbol, "mic.fill")
+        XCTAssertEqual(micPill.avIndicatorColor, .systemOrange)
+    }
 }
