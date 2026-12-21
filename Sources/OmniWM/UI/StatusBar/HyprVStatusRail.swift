@@ -334,11 +334,122 @@ struct HyprVStatusSlot: Equatable, Sendable {
             return slot.frame.midX >= edge
         }
     }
+
+    struct LaidOutEntry: Equatable, Sendable {
+        let slot: HyprVStatusSlot
+        let frame: CGRect
+        let interactive: Bool
+    }
+
+    struct RailLayout: Equatable, Sendable {
+        let entries: [LaidOutEntry]
+        let overflowButtonFrame: CGRect?
+        let overflowSlots: [HyprVStatusSlot]
+    }
+
+    static func unpackedWidth(for slot: Self) -> CGFloat {
+        if slot.isClock { return max(28, ceil(slot.frame.width)) }
+        if slot.batteryPercentageText != nil, slot.frame.width >= 48 { return ceil(slot.frame.width) }
+        if slot.displayText(forWidth: slot.frame.width) != nil {
+            return max(30, min(110, ceil(slot.frame.width)))
+        }
+        return 28
+    }
+
+    // Reclaim the bar space macOS reserves beside the notch for Live Activities
+    // (which HyprV hides) by unpacking collapsed extras right-to-left until the
+    // notch shoulder, keeping only truly overflowing items inside the chevron.
+    static func layout(_ slots: [Self], in region: CGRect, minX: CGFloat) -> RailLayout {
+        let bar = slots.filter { region.contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) }
+        guard let arrow = bar.first(where: { $0.identifier == "menu-bar-overflow-indicator" }) else {
+            let entries = bar.filter { !$0.isActivity }.map {
+                LaidOutEntry(slot: $0, frame: $0.frame, interactive: false)
+            }
+            return RailLayout(entries: entries, overflowButtonFrame: nil, overflowSlots: [])
+        }
+        let nativeVisible = bar.filter {
+            !$0.isActivity && !$0.isOverflowIndicator && $0.frame.midX >= arrow.frame.maxX
+        }
+        let collapsed = bar.filter {
+            !$0.isActivity && !$0.isOverflowIndicator && $0.frame.midX < arrow.frame.maxX
+        }
+        guard !collapsed.isEmpty else {
+            let entries = nativeVisible.map { LaidOutEntry(slot: $0, frame: $0.frame, interactive: false) }
+            return RailLayout(entries: entries, overflowButtonFrame: nil, overflowSlots: [])
+        }
+
+        let itemGap: CGFloat = 2
+        let buttonWidth: CGFloat = max(20, ceil(arrow.frame.width))
+        let buttonGap: CGFloat = 4
+        let leftBound = max(region.minX, ceil(minX))
+        let rightBound = floor((nativeVisible.first?.frame.minX ?? (arrow.frame.maxX + 4)) - 4)
+
+        let widths = collapsed.map(unpackedWidth(for:))
+        let totalWidth = widths.reduce(0, +) + itemGap * CGFloat(max(0, collapsed.count - 1))
+
+        var unpackedReversed: [LaidOutEntry] = []
+        var remainingReversed: [HyprVStatusSlot] = []
+        var cursor = rightBound
+
+        if rightBound - totalWidth >= leftBound {
+            for (slot, width) in zip(collapsed, widths).reversed() {
+                let x = cursor - width
+                let frame = CGRect(x: x, y: arrow.frame.minY, width: width, height: arrow.frame.height)
+                unpackedReversed.append(LaidOutEntry(slot: slot, frame: frame, interactive: true))
+                cursor = x - itemGap
+            }
+            let entries = unpackedReversed.reversed() + nativeVisible.map {
+                LaidOutEntry(slot: $0, frame: $0.frame, interactive: false)
+            }
+            return RailLayout(entries: entries, overflowButtonFrame: nil, overflowSlots: [])
+        }
+
+        let itemsLeftBound = leftBound + buttonWidth + buttonGap
+        for (slot, width) in zip(collapsed, widths).reversed() {
+            if remainingReversed.isEmpty, cursor - width >= itemsLeftBound {
+                let x = cursor - width
+                let frame = CGRect(x: x, y: arrow.frame.minY, width: width, height: arrow.frame.height)
+                unpackedReversed.append(LaidOutEntry(slot: slot, frame: frame, interactive: true))
+                cursor = x - itemGap
+            } else {
+                remainingReversed.append(slot)
+            }
+        }
+
+        let overflowFrame: CGRect
+        if let leftmost = unpackedReversed.last {
+            overflowFrame = CGRect(
+                x: leftmost.frame.minX - buttonGap - buttonWidth,
+                y: arrow.frame.minY,
+                width: buttonWidth,
+                height: arrow.frame.height
+            )
+        } else {
+            overflowFrame = arrow.frame
+        }
+        let indicatorSlot = HyprVStatusSlot(
+            frame: overflowFrame,
+            pid: arrow.pid,
+            identifier: arrow.identifier,
+            label: arrow.label,
+            value: arrow.value
+        )
+        var entries: [LaidOutEntry] = [LaidOutEntry(slot: indicatorSlot, frame: overflowFrame, interactive: false)]
+        entries.append(contentsOf: unpackedReversed.reversed())
+        entries.append(contentsOf: nativeVisible.map {
+            LaidOutEntry(slot: $0, frame: $0.frame, interactive: false)
+        })
+        return RailLayout(
+            entries: entries,
+            overflowButtonFrame: overflowFrame,
+            overflowSlots: Array(remainingReversed.reversed())
+        )
+    }
 }
 
 @MainActor
 private final class HyprVStatusView: NSView {
-    var slots: [HyprVStatusSlot] = []
+    var entries: [HyprVStatusSlot.LaidOutEntry] = []
     var apple = false
     private let clock: DateFormatter = {
         let formatter = DateFormatter()
@@ -354,9 +465,10 @@ private final class HyprVStatusView: NSView {
             return
         }
         guard let window else { return }
-        for slot in slots where !slot.isActivity {
-            let cell = CGRect(x: slot.frame.minX - window.frame.minX, y: 0,
-                              width: slot.frame.width, height: bounds.height)
+        for entry in entries where !entry.slot.isActivity {
+            let slot = entry.slot
+            let cell = CGRect(x: entry.frame.minX - window.frame.minX, y: 0,
+                              width: entry.frame.width, height: bounds.height)
             guard cell.intersects(bounds) else { continue }
             NSGraphicsContext.saveGraphicsState()
             NSBezierPath(rect: cell).addClip()
@@ -504,14 +616,96 @@ private final class HyprVStatusView: NSView {
 
 @MainActor
 private final class HyprVTrayButton: NSView {
+    var unpackedEntries: [HyprVStatusSlot.LaidOutEntry] = [] {
+        didSet { if oldValue != unpackedEntries { hoverRect = nil; needsDisplay = true } }
+    }
+    var overflowButtonFrame: CGRect? {
+        didSet { if oldValue != overflowButtonFrame { hoverRect = nil; needsDisplay = true } }
+    }
     var slots: [HyprVStatusSlot] = []
     private var shown: [HyprVStatusSlot] = []
     private var selection: HyprVStatusSlot?
+    private var hoverRect: CGRect? {
+        didSet { if oldValue != hoverRect { needsDisplay = true } }
+    }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func rightMouseDown(with event: NSEvent) { mouseDown(with: event) }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        for tracking in trackingAreas { removeTrackingArea(tracking) }
+        addTrackingArea(NSTrackingArea(
+            rect: .zero,
+            options: [.activeAlways, .inVisibleRect, .mouseEnteredAndExited, .mouseMoved],
+            owner: self
+        ))
+    }
+
+    private func localRect(for screenRect: CGRect) -> CGRect? {
+        guard let window else { return nil }
+        return CGRect(x: screenRect.minX - window.frame.minX, y: 0, width: screenRect.width, height: bounds.height)
+    }
+
+    private func target(at point: CGPoint) -> (rect: CGRect, slot: HyprVStatusSlot?)? {
+        if let overflowButtonFrame, let rect = localRect(for: overflowButtonFrame),
+           rect.insetBy(dx: -2, dy: 0).contains(point)
+        {
+            return (rect, nil)
+        }
+        for entry in unpackedEntries {
+            guard let rect = localRect(for: entry.frame), rect.insetBy(dx: -1, dy: 0).contains(point) else {
+                continue
+            }
+            return (rect, entry.slot)
+        }
+        return nil
+    }
+
+    override func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
+    override func mouseExited(with event: NSEvent) {
+        hoverRect = nil
+        toolTip = nil
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        guard let hit = target(at: point) else {
+            hoverRect = nil
+            toolTip = nil
+            return
+        }
+        hoverRect = hit.rect
+        if let slot = hit.slot {
+            let resolved = HyprVStatusSlot.resolvedAppPresentation(for: slot.pid)
+            let base = resolved?.name ?? (slot.inputBadge ?? (slot.label.isEmpty ? "Application" : slot.label))
+            toolTip = slot.title.isEmpty ? base : "\(base) (\(slot.title))"
+        } else {
+            toolTip = nil
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let hoverRect else { return }
+        NSColor.white.withAlphaComponent(0.16).setFill()
+        NSBezierPath(roundedRect: hoverRect.insetBy(dx: 1, dy: 4), xRadius: 7, yRadius: 7).fill()
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        handleClick(event, preferMenu: true)
+    }
+
     override func mouseDown(with event: NSEvent) {
+        handleClick(event, preferMenu: false)
+    }
+
+    private func handleClick(_ event: NSEvent, preferMenu: Bool) {
         guard let window, shown.isEmpty else { return }
+        let point = convert(event.locationInWindow, from: nil)
+        if let hit = target(at: point), let slot = hit.slot {
+            Self.activate(slot, preferMenu: preferMenu)
+            return
+        }
+        guard !slots.isEmpty else { return }
         shown = slots
         defer { shown = []; selection = nil }
         let menu = NSMenu()
@@ -547,9 +741,14 @@ private final class HyprVTrayButton: NSView {
         menu.appearance = NSAppearance(named: .darkAqua)
         trackingMenu = menu
         defer { trackingMenu = nil }
-        menu.popUp(positioning: nil, at: CGPoint(x: window.frame.midX - menu.size.width / 2,
+        let anchorX = overflowButtonFrame?.midX ?? window.frame.midX
+        menu.popUp(positioning: nil, at: CGPoint(x: anchorX - menu.size.width / 2,
                                                 y: window.frame.minY), in: nil)
         guard let slot = selection else { return }
+        Self.activate(slot, preferMenu: preferMenu)
+    }
+
+    private static func activate(_ slot: HyprVStatusSlot, preferMenu: Bool) {
         Task.detached(priority: .userInitiated) {
             // Resolve the selected app again. All collapsed icons overlap, so
             // injecting a coordinate click could activate a different app.
@@ -566,8 +765,10 @@ private final class HyprVTrayButton: NSView {
             }
             guard let item else { return }
             let element = MenuBarItemLocator.bounded(item.element)
-            if AXUIElementPerformAction(element, kAXPressAction as CFString) == .actionUnsupported {
-                AXUIElementPerformAction(element, kAXShowMenuAction as CFString)
+            let primary = (preferMenu ? kAXShowMenuAction : kAXPressAction) as CFString
+            let fallback = (preferMenu ? kAXPressAction : kAXShowMenuAction) as CFString
+            if AXUIElementPerformAction(element, primary) == .actionUnsupported {
+                AXUIElementPerformAction(element, fallback)
             }
         }
     }
@@ -588,6 +789,7 @@ final class HyprVStatusRail {
         button.isOpaque = false
         button.backgroundColor = .clear
         button.ignoresMouseEvents = false
+        button.acceptsMouseMovedEvents = true
         button.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
         return button
     }()
@@ -628,7 +830,7 @@ final class HyprVStatusRail {
         nextRead = 0
     }
 
-    func refresh(area: CGRect, screen: CGRect) {
+    func refresh(area: CGRect, screen: CGRect, rightArea: CGRect? = nil) {
         overflow.setActive(true)
         apple.apple = true
         let first = CGRect(x: screen.minX, y: area.minY, width: area.minX - screen.minX, height: area.height)
@@ -636,31 +838,45 @@ final class HyprVStatusRail {
         if !leading.isVisible { leading.orderFrontRegardless() }
         let now = ProcessInfo.processInfo.systemUptime
         guard pending == nil, now >= nextRead else { return }
-        let hasLiveReadout = status.slots.contains { !$0.title.isEmpty }
+        let hasLiveReadout = status.entries.contains { !$0.slot.title.isEmpty }
         nextRead = now + (!overflow.overflow.itemFrames.isEmpty ? 0.25 : (hasLiveReadout ? 0.5 : 1))
         let frame = CGRect(x: area.maxX, y: area.minY, width: screen.maxX - area.maxX, height: area.height)
         let native = ScreenCoordinateSpace.toWindowServer(rect: frame)
+        let unpackMinX = (rightArea?.minX ?? area.maxX) + 6
         pending = Task { [weak self] in
             let all = await Task.detached(priority: .utility) { HyprVStatusSlot.snapshot() }.value
             guard !Task.isCancelled, let self else { return }
             pending = nil
-            let slots = HyprVStatusSlot.visible(all, in: native)
-            guard slots.contains(where: { $0.isClock }) else {
+            let layout = HyprVStatusSlot.layout(all, in: native, minX: unpackMinX)
+            guard layout.entries.contains(where: { $0.slot.isClock }) else {
                 misses += 1
                 if misses >= 2 { trailing.orderOut(nil); trigger.orderOut(nil) }
                 return
             }
             misses = 0
-            if status.slots != slots || trailing.frame != frame {
-                status.slots = slots
+            if status.entries != layout.entries || trailing.frame != frame {
+                status.entries = layout.entries
                 trailing.setFrame(frame, display: false)
                 status.needsDisplay = true
             }
             if !trailing.isVisible { trailing.orderFrontRegardless() }
-            tray.slots = HyprVStatusSlot.extras(all, in: native)
-            if !tray.slots.isEmpty, let arrow = slots.first(where: { $0.identifier == "menu-bar-overflow-indicator" }) {
-                let hit = CGRect(x: arrow.frame.minX - 3, y: area.minY,
-                                 width: arrow.frame.width + 6, height: area.height)
+            let interactiveEntries = layout.entries.filter(\.interactive)
+            tray.unpackedEntries = interactiveEntries
+            tray.overflowButtonFrame = layout.overflowButtonFrame
+            tray.slots = layout.overflowSlots
+            var interactiveRects = interactiveEntries.map(\.frame)
+            if let overflowFrame = layout.overflowButtonFrame {
+                interactiveRects.append(overflowFrame)
+            }
+            if let minX = interactiveRects.map(\.minX).min(),
+               let maxX = interactiveRects.map(\.maxX).max()
+            {
+                let hit = CGRect(
+                    x: floor(minX - 3),
+                    y: area.minY,
+                    width: ceil(maxX - minX + 6),
+                    height: area.height
+                )
                 if trigger.frame != hit { trigger.setFrame(hit, display: false) }
                 if !trigger.isVisible { trigger.orderFrontRegardless() }
             } else if trigger.isVisible {

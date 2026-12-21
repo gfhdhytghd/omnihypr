@@ -243,4 +243,77 @@ final class HyprVMenuStripTests: XCTestCase {
         XCTAssertEqual(micPill.symbol, "mic.fill")
         XCTAssertEqual(micPill.avIndicatorColor, .systemOrange)
     }
+
+    func testStatusRailUnpacksCollapsedExtrasIntoReclaimedNotchSpace() {
+        let region = CGRect(x: 645, y: 0, width: 825, height: 33)
+        let notchMinX: CGFloat = 830.5
+        let activity = HyprVStatusSlot(
+            frame: CGRect(x: 850, y: 4, width: 64, height: 25),
+            pid: 1, identifier: "live-activity-pill-music", label: "", value: ""
+        )
+        let arrow = HyprVStatusSlot(
+            frame: CGRect(x: 1025, y: 4, width: 18, height: 25),
+            pid: 1, identifier: "menu-bar-overflow-indicator", label: "", value: ""
+        )
+        let wifi = HyprVStatusSlot(
+            frame: CGRect(x: 1049, y: 4, width: 22, height: 25),
+            pid: 1, identifier: "com.apple.menuextra.wifi", label: "", value: ""
+        )
+        let clock = HyprVStatusSlot(
+            frame: CGRect(x: 1310, y: 4, width: 150, height: 25),
+            pid: 1, identifier: "com.apple.menuextra.clock", label: "", value: ""
+        )
+
+        // 1. All 4 collapsed items fit easily in 831..1045 -> unpack all and hide the chevron.
+        let fourCollapsed = (0 ..< 4).map { idx in
+            HyprVStatusSlot(
+                frame: CGRect(x: 1007 + CGFloat(idx), y: 4, width: 32, height: 25),
+                pid: pid_t(200 + idx), identifier: "", label: "", value: ""
+            )
+        }
+        let allFit = HyprVStatusSlot.layout(
+            [activity] + fourCollapsed + [arrow, wifi, clock],
+            in: region,
+            minX: notchMinX
+        )
+        XCTAssertNil(allFit.overflowButtonFrame)
+        XCTAssertTrue(allFit.overflowSlots.isEmpty)
+        let unpackedFour = allFit.entries.filter(\.interactive)
+        XCTAssertEqual(unpackedFour.map(\.slot.pid), [200, 201, 202, 203])
+        XCTAssertGreaterThanOrEqual(unpackedFour.first?.frame.minX ?? 0, ceil(notchMinX))
+        XCTAssertLessThan(unpackedFour.last?.frame.maxX ?? .greatestFiniteMagnitude, wifi.frame.minX)
+        XCTAssertEqual(allFit.entries.filter { !$0.interactive }.map(\.slot), [wifi, clock])
+
+        // 2. 10 collapsed items exceed 831..1045 -> rightmost pack on the bar, chevron moves left, remainder overflows.
+        let tenCollapsed = (0 ..< 10).map { idx in
+            HyprVStatusSlot(
+                frame: CGRect(x: 1007 + CGFloat(idx) * 0.5, y: 4, width: 32, height: 25),
+                pid: pid_t(300 + idx), identifier: "", label: "", value: ""
+            )
+        }
+        let partial = HyprVStatusSlot.layout(
+            [activity] + tenCollapsed + [arrow, wifi, clock],
+            in: region,
+            minX: notchMinX
+        )
+        let unpackedPartial = partial.entries.filter(\.interactive)
+        XCTAssertEqual(unpackedPartial.count, 6)
+        XCTAssertEqual(unpackedPartial.map(\.slot.pid), [304, 305, 306, 307, 308, 309])
+        XCTAssertEqual(partial.overflowSlots.map(\.pid), [300, 301, 302, 303])
+        let overflowFrame = try? XCTUnwrap(partial.overflowButtonFrame)
+        XCTAssertNotNil(overflowFrame)
+        XCTAssertGreaterThanOrEqual(overflowFrame?.minX ?? 0, ceil(notchMinX))
+        XCTAssertLessThan(overflowFrame?.maxX ?? .greatestFiniteMagnitude, unpackedPartial.first?.frame.minX ?? 0)
+        XCTAssertTrue(partial.entries.contains { $0.slot.identifier == "menu-bar-overflow-indicator" && $0.frame == overflowFrame })
+
+        // 3. When no space exists left of the chevron, keep all collapsed items in overflow at the native chevron.
+        let cramped = HyprVStatusSlot.layout(
+            fourCollapsed + [arrow, wifi, clock],
+            in: region,
+            minX: 1020
+        )
+        XCTAssertTrue(cramped.entries.filter(\.interactive).isEmpty)
+        XCTAssertEqual(cramped.overflowButtonFrame, arrow.frame)
+        XCTAssertEqual(cramped.overflowSlots.map(\.pid), [200, 201, 202, 203])
+    }
 }

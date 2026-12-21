@@ -296,7 +296,7 @@ final class HyprVMenuStrip {
             return
         }
         corners.refresh(controller: controller, display: display, bounds: screen.visibleFrame)
-        rail.refresh(area: area, screen: screen.frame)
+        rail.refresh(area: area, screen: screen.frame, rightArea: screen.auxiliaryTopRightArea)
         let manager = controller.workspaceManager
         let monitor = Monitor.ID(displayId: display)
         guard let active = controller.activeWorkspace() ?? manager.activeWorkspace(on: monitor) else {
