@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Copyright (C) 2026 OmniNull — https://github.com/OmniNull/OmniWM
 
+import AppKit
 import Carbon
 import CoreGraphics
 
@@ -29,6 +30,7 @@ struct WindowSwitcherInput {
     private(set) var generation: UInt64 = 0
     private var suppressedKeys: [Int: Source] = [:]
     var shortcuts = WindowSwitcherShortcuts()
+    var requiresLeftOption = false
     private var heldModifiers = CGEventFlags.maskCommand
 
     static let releaseModifiers: CGEventFlags = [.maskCommand, .maskAlternate, .maskControl]
@@ -80,7 +82,7 @@ struct WindowSwitcherInput {
             suppressedKeys.removeValue(forKey: keyCode)
             return Decision(consumed: true)
         case .flagsChanged:
-            guard activeSource == source, !flags.contains(heldModifiers) else { return Decision() }
+            guard activeSource == source, !holdsActiveModifier(in: flags) else { return Decision() }
             activeSource = nil
             return Decision(action: .commit)
         case .keyDown:
@@ -141,12 +143,28 @@ struct WindowSwitcherInput {
         }
     }
 
+    private func holdsActiveModifier(in flags: CGEventFlags) -> Bool {
+        if requiresLeftOption, heldModifiers == .maskAlternate {
+            let raw = flags.rawValue
+            return raw & CGEventFlags.maskAlternate.rawValue != 0
+                && raw & UInt64(NX_DEVICELALTKEYMASK) != 0
+        }
+        return flags.contains(heldModifiers)
+    }
+
     private func shortcut(for flags: CGEventFlags) -> WindowSwitcherShortcutScope? {
         let modifiers = flags.intersection([.maskCommand, .maskAlternate, .maskControl])
         let shortcut: WindowSwitcherShortcutScope
         switch modifiers {
         case .maskCommand: shortcut = shortcuts.commandTab
-        case .maskAlternate: shortcut = shortcuts.optionTab
+        case .maskAlternate:
+            if requiresLeftOption {
+                let raw = flags.rawValue
+                guard raw & UInt64(NX_DEVICELALTKEYMASK) != 0,
+                      raw & UInt64(NX_DEVICERALTKEYMASK) == 0
+                else { return nil }
+            }
+            shortcut = shortcuts.optionTab
         default: return nil
         }
         return shortcut == .disabled ? nil : shortcut

@@ -53,7 +53,7 @@ void HyprVSlideFloat(void *element, double x, double y) {
 static BOOL handleWorkspaceWheel(CGEventRef event, double now) {
     static double last;
     CGEventFlags flags = CGEventGetFlags(event);
-    if (!(flags & kCGEventFlagMaskAlternate) ||
+    if (!hyprVLeftOptionOnly(flags) ||
         (flags & (kCGEventFlagMaskCommand | kCGEventFlagMaskControl)))
         return NO;
     // The touch recognizer owns trackpad gestures. Scroll events may arrive
@@ -96,7 +96,7 @@ static CGEventRef mouse(CGEventTapProxy proxy, CGEventType type, CGEventRef even
     if (type == kCGEventLeftMouseDown || type == kCGEventLeftMouseUp)
         dispatch_async(dispatch_get_main_queue(), ^{ refreshFloatingOrder(); });
     CGEventFlags flags = CGEventGetFlags(event);
-    BOOL opt = flags & kCGEventFlagMaskAlternate, shift = flags & kCGEventFlagMaskShift;
+    BOOL opt = hyprVLeftOptionOnly(flags), shift = flags & kCGEventFlagMaskShift;
     CGPoint p = CGEventGetLocation(event);
     if (type == kCGEventLeftMouseDown && opt &&
         !(flags & (kCGEventFlagMaskCommand | kCGEventFlagMaskControl))) {

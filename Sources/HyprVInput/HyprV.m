@@ -207,6 +207,11 @@ typedef struct {
     int d[2];
     float density;
 } Touch;
+static inline BOOL hyprVLeftOptionOnly(CGEventFlags flags) {
+    return (flags & kCGEventFlagMaskAlternate) != 0 &&
+           (flags & NX_DEVICELALTKEYMASK) != 0 &&
+           (flags & NX_DEVICERALTKEYMASK) == 0;
+}
 static void swipe(int n, float dx, float dy, BOOL opt) {
     BOOL vert = fabs(dy) > fabs(dx);
     [[NSString stringWithFormat:@"%d %@ %@", n, vert ? @"vertical" : @"horizontal",
@@ -256,8 +261,7 @@ static int fingers(void *dev, Touch *t, int n, double time, int f) {
         y = b;
         began = time;
         fired = NO;
-        opt = (CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState) &
-               kCGEventFlagMaskAlternate) != 0;
+        opt = hyprVLeftOptionOnly(CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState));
         return 0;
     }
     if (n == 3 && opt && !fired && time - began > .04 &&

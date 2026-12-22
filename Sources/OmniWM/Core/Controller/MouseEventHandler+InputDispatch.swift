@@ -428,7 +428,7 @@ extension MouseEventHandler {
                 snapshot.phaseRawValue == NSEvent.Phase.ended.rawValue {
                 optionGestureReserved = false
             } else if optionGestureReserved || (count >= 3 &&
-                CGEventSource.flagsState(.combinedSessionState).contains(.maskAlternate)) {
+                Self.isLeftOptionOnly(CGEventSource.flagsState(.combinedSessionState))) {
                 if !optionGestureReserved {
                     optionGestureReserved = true
                     if tapInputs.gesturePhase != .idle { abortActiveGestureIfNeeded() }

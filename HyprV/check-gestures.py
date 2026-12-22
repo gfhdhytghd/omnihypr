@@ -10,7 +10,7 @@ classifier = source[source.rindex("typedef struct {", 0, source.index("} Vec;"))
 harness = r"""
 #import <Cocoa/Cocoa.h>
 #include <assert.h>
-static BOOL option;
+static CGEventFlags optionFlags;
 static int actions, begins, commits, cancels;
 static double dx, dy;
 static NSString *last, *direction;
@@ -23,7 +23,7 @@ static int dragHandler(uint32_t w, int phase, double x, double y, bool resize) {
     if (phase == 9) cancels++;
     return 0;
 }
-#define CGEventSourceFlagsState(source) (option ? kCGEventFlagMaskAlternate : 0)
+#define CGEventSourceFlagsState(source) optionFlags
 #define dispatch_async(queue, block) (block)()
 """
 # Suppress gesture logging as well as real shortcuts.
@@ -49,17 +49,22 @@ static void sendContacts(int n, float x, float y) {
     clockTime+=.06;
     fingers(NULL,t,n,clockTime,0);
 }
-static void start(int n, BOOL alt) {
+static void startWithFlags(int n, CGEventFlags flags) {
     sendContacts(0,0,0);
     actions=begins=commits=cancels=0;
-    option=alt; last=nil; clockTime+=2;
+    optionFlags=flags; last=nil; clockTime+=2;
     sendContacts(n,0,0);
 }
+static void start(int n, BOOL alt) {
+    startWithFlags(n, alt ? (kCGEventFlagMaskAlternate | NX_DEVICELALTKEYMASK) : 0);
+}
 int main(void) { @autoreleasepool {
-    CGEventFlags alt = kCGEventFlagMaskAlternate;
+    CGEventFlags alt = kCGEventFlagMaskAlternate | NX_DEVICELALTKEYMASK;
+    CGEventFlags rightAlt = kCGEventFlagMaskAlternate | NX_DEVICERALTKEYMASK;
     for(int s=-1;s<=1;s+=2) {
         for (int shift=0;shift<=1;shift++) {
             CGEventFlags mods = alt | (shift ? kCGEventFlagMaskShift : 0);
+            CGEventFlags rightMods = rightAlt | (shift ? kCGEventFlagMaskShift : 0);
             start(2,YES);
             assert(!scroll(mods,s,YES,0,0));
             sendContacts(3,0,0);
@@ -73,6 +78,8 @@ int main(void) { @autoreleasepool {
             assert(!scroll(mods,s,NO,0,kCGMomentumScrollPhaseBegin));
             assert(begins==1 && commits==1 && !cancels && !actions);
             assert(!scroll(0,s,NO,0,0));
+            assert(!scroll(rightMods,s,NO,0,0));
+            assert(!scroll(alt|rightAlt,s,NO,0,0));
             assert(!scroll(mods|kCGEventFlagMaskControl,s,NO,0,0));
             assert(!scroll(mods|kCGEventFlagMaskCommand,s,NO,0,0));
             assert(!scroll(mods,0,NO,0,0));
@@ -88,8 +95,12 @@ int main(void) { @autoreleasepool {
         assert(actions==1 && [last isEqual:@"term"]);
         start(3,YES); sendContacts(3,0,.11*s);
         assert(actions==1 && [last isEqual:@"calendar"]);
+        startWithFlags(3,rightAlt); sendContacts(3,0,.11*s);
+        assert(actions==1 && [last isEqual:@"term"]);
         start(4,YES); sendContacts(4,0,.11*s);
         assert(actions==1 && [last isEqual:@"overview"]);
+        startWithFlags(4,rightAlt); sendContacts(4,0,.11*s);
+        assert(!actions && !begins);
         start(4,NO); sendContacts(4,.11*s,0); sendContacts(3,.2*s,0);
         assert(!actions && !begins);
         start(4,NO); sendContacts(4,0,.12*s);

@@ -71,6 +71,14 @@ struct KeyBinding: Equatable, Hashable {
         return KeyBinding(keyCode: keyCode, modifiers: modifiers, sidedModifiers: sided)
     }
 
+    func requiringLeftOption() -> KeyBinding {
+        let option = UInt32(optionKey)
+        guard !isUnassigned, modifiers & option != 0, sidedModifiers.side(for: option) == .either else { return self }
+        var sided = sidedModifiers
+        sided.left |= option
+        return KeyBinding(keyCode: keyCode, modifiers: modifiers, sidedModifiers: sided)
+    }
+
     var displayString: String {
         if isUnassigned {
             return "Unassigned"
@@ -284,6 +292,11 @@ enum HotkeyTrigger: Equatable, Hashable {
         }
     }
 
+    func requiringLeftOption() -> HotkeyTrigger {
+        guard case let .chord(binding) = self else { return self }
+        return .chord(binding.requiringLeftOption())
+    }
+
     static func fromHumanReadable(_ string: String) -> HotkeyTrigger? {
         let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed == "Unassigned" { return .unassigned }
@@ -347,6 +360,17 @@ struct HotkeyBinding: Codable, Equatable, Identifiable {
         self.modeKey = HotkeyBindingRegistry.canonicalizeModeKey(modeKey)
         self.repeatWhileHeld = repeatWhileHeld
         self.onRelease = onRelease
+    }
+
+    func requiringLeftOption() -> HotkeyBinding {
+        HotkeyBinding(
+            id: id,
+            command: command,
+            trigger: binding.requiringLeftOption(),
+            modeKey: modeKey?.requiringLeftOption(),
+            repeatWhileHeld: repeatWhileHeld,
+            onRelease: onRelease
+        )
     }
 }
 

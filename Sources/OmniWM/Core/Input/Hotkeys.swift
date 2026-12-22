@@ -4,6 +4,7 @@
 @preconcurrency import AppKit
 import Carbon
 import Foundation
+import HyprVInput
 import IOKit.hidsystem
 
 @MainActor
@@ -41,9 +42,13 @@ final class HotkeyCenter {
 
     func configureWindowSwitcher(_ settings: SettingsExport.WindowSwitcher) {
         let enabled = settings.enabled && settings.shortcuts.isEnabled
-        guard windowSwitcherEnabled != enabled || windowSwitcherInput.shortcuts != settings.shortcuts else { return }
+        let leftOptionOnly = HyprVEnabled()
+        guard windowSwitcherEnabled != enabled || windowSwitcherInput.shortcuts != settings.shortcuts
+            || windowSwitcherInput.requiresLeftOption != leftOptionOnly
+        else { return }
         windowSwitcherEnabled = enabled
         windowSwitcherInput.shortcuts = settings.shortcuts
+        windowSwitcherInput.requiresLeftOption = leftOptionOnly
         if isRunning { refreshCommandHotkeyRegistrations() }
     }
 
@@ -104,6 +109,7 @@ final class HotkeyCenter {
     func start() {
         guard !isRunning else { return }
         isRunning = true
+        windowSwitcherInput.requiresLeftOption = HyprVEnabled()
 
         carbonRegistrations.installEventHandler(center: self)
 

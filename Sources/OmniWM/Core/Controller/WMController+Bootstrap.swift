@@ -3,6 +3,7 @@
 
 import AppKit
 import Foundation
+import HyprVInput
 import OmniWMIPC
 
 extension WMController {
@@ -247,9 +248,10 @@ extension WMController {
             reloadRuleShortcutYields()
         }
         let resolved = scriptResolution ?? configScript?.resolveBindings(for: bindings)
-        let enabledBindings = resolved?.bindings ?? bindings.filter {
+        let baseBindings = resolved?.bindings ?? bindings.filter {
             !$0.command.isPresentationLocal && settings.isCommandFeatureEnabled($0.command)
         }
+        let enabledBindings = Self.applyingHyprVLeftOptionPolicy(baseBindings)
         hotkeys.updateBindings(
             enabledBindings,
             systemHyperTrigger: settings.systemHyperTrigger,
@@ -268,6 +270,14 @@ extension WMController {
         refreshHotkeyFailureSnapshots()
         refreshDiagnosticsIssues()
         refreshKeyboardModeIndicator()
+    }
+
+    nonisolated static func applyingHyprVLeftOptionPolicy(
+        _ bindings: [HotkeyBinding],
+        hyprVEnabled: Bool = HyprVEnabled()
+    ) -> [HotkeyBinding] {
+        guard hyprVEnabled else { return bindings }
+        return bindings.map { $0.requiringLeftOption() }
     }
 
     func presentationShortcuts() -> PresentationShortcuts {
