@@ -137,6 +137,15 @@ extension WMController {
             return
         }
 
+        if let pendingLandingToken = niriLayoutHandler.pendingLandingToken(in: workspaceId),
+           workspaceManager.entry(for: pendingLandingToken)?.workspaceId == workspaceId,
+           !isManagedWindowSuppressedByMacOS(pendingLandingToken),
+           niriEngine?.findNode(for: pendingLandingToken, in: workspaceId) != nil
+        {
+            commitWorkspaceFocusCandidate(pendingLandingToken, in: workspaceId)
+            return
+        }
+
         if let preferredRecoveryToken {
             if let entry = workspaceManager.entry(for: preferredRecoveryToken),
                entry.workspaceId == workspaceId,

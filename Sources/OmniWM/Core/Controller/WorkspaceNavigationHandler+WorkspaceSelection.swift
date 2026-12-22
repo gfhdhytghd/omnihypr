@@ -233,7 +233,8 @@ extension WorkspaceNavigationHandler {
         guard controller.workspaceManager.activeLayoutKind(for: workspaceId) == .niri else { return }
         guard let engine = controller.niriEngine else { return }
 
-        if let focusedToken = controller.workspaceManager.selectedManagedToken,
+        if let focusedToken = controller.niriLayoutHandler.pendingLandingToken(in: workspaceId)
+            ?? controller.workspaceManager.selectedManagedToken,
            controller.workspaceManager.workspace(for: focusedToken) == workspaceId,
            let focusedNode = engine.findNode(for: focusedToken, in: workspaceId)
         {

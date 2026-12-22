@@ -881,4 +881,62 @@ extension FullyVisibleHoverFocusTests {
             XCTAssertEqual(mouse.latestFocusFollowsMouseToken(), fixture.target.token)
         }
     }
+
+    func testRelayoutFocusValidationDuringPendingHoverLandingPreservesTargetSelection() throws {
+        try withFixture(hyprVEnabled: true) { fixture in
+            let controller = fixture.controller
+            let ws = fixture.workspaceId
+            let handler = controller.niriLayoutHandler
+            let engine = try XCTUnwrap(controller.niriEngine)
+            controller.settings.focus.followsMouseOnlyFullyVisible = false
+            controller.motionPolicy.animationsEnabled = true
+            controller.layoutRefreshController.displayLinkActivationForTests = { _ in true }
+            for column in engine.columns(in: ws) {
+                column.width = .fixed(750)
+                column.cachedWidth = 750
+            }
+            defer { handler.cancelLanding() }
+
+            handler.activatePointerHoveredWindow(fixture.target, in: ws)
+            XCTAssertEqual(handler.pendingLandingToken(in: ws), fixture.target.token)
+            XCTAssertNil(controller.workspaceManager.pendingFocusedToken)
+            XCTAssertEqual(controller.workspaceManager.niriViewportState(for: ws).selectedNodeId, fixture.target.id)
+
+            // A relayout during the scroll invokes ensureFocusedTokenValid while native focus is still on source.
+            controller.ensureFocusedTokenValid(in: ws)
+
+            XCTAssertEqual(controller.workspaceManager.niriViewportState(for: ws).selectedNodeId, fixture.target.id)
+            XCTAssertEqual(handler.pendingLandingToken(in: ws), fixture.target.token)
+
+            handler.scrollAnimationByDisplay.removeAll()
+            handler.finishLanding(in: ws)
+
+            XCTAssertEqual(fixture.recorder.tokens, [fixture.target.token])
+            XCTAssertNil(handler.pendingLandingToken(in: ws))
+        }
+    }
+
+    func testSaveNiriViewportStateDuringPendingHoverLandingPreservesTargetSelection() throws {
+        try withFixture(hyprVEnabled: true) { fixture in
+            let controller = fixture.controller
+            let ws = fixture.workspaceId
+            let handler = controller.niriLayoutHandler
+            let engine = try XCTUnwrap(controller.niriEngine)
+            controller.settings.focus.followsMouseOnlyFullyVisible = false
+            controller.motionPolicy.animationsEnabled = true
+            controller.layoutRefreshController.displayLinkActivationForTests = { _ in true }
+            for column in engine.columns(in: ws) {
+                column.width = .fixed(750)
+                column.cachedWidth = 750
+            }
+            defer { handler.cancelLanding() }
+
+            handler.activatePointerHoveredWindow(fixture.target, in: ws)
+            XCTAssertEqual(handler.pendingLandingToken(in: ws), fixture.target.token)
+
+            controller.workspaceNavigationHandler.saveNiriViewportState(for: ws)
+
+            XCTAssertEqual(controller.workspaceManager.niriViewportState(for: ws).selectedNodeId, fixture.target.id)
+        }
+    }
 }

@@ -129,6 +129,11 @@ enum StructuralMutationOutcome: Equatable {
         pendingLanding?.workspace == workspace
     }
 
+    func pendingLandingToken(in workspace: WorkspaceDescriptor.ID) -> WindowToken? {
+        guard let pendingLanding, pendingLanding.workspace == workspace else { return nil }
+        return pendingLanding.token
+    }
+
     func hasPendingHoverLanding(for token: WindowToken) -> Bool {
         pendingLanding?.origin == .focusFollowsMouse && pendingLanding?.token == token
     }
