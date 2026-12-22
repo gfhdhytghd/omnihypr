@@ -747,4 +747,138 @@ extension FullyVisibleHoverFocusTests {
         }
         return samples
     }
+
+    func testAfterScrollIgnoresLaggingSourceWindowOutsideSettledRenderedFrame() throws {
+        try withFixture(hyprVEnabled: true) { fixture in
+            let controller = fixture.controller
+            let ws = fixture.workspaceId
+            let mouse = controller.mouseEventHandler
+            let source = try XCTUnwrap(controller.workspaceManager.nativeManagedFocusToken)
+            let handler = controller.niriLayoutHandler
+            let engine = try XCTUnwrap(controller.niriEngine)
+            let sourceNode = try XCTUnwrap(engine.findNode(for: source, in: ws))
+            controller.settings.focus.followsMouseOnlyFullyVisible = false
+            controller.motionPolicy.animationsEnabled = true
+            controller.layoutRefreshController.displayLinkActivationForTests = { _ in true }
+            for column in engine.columns(in: ws) {
+                column.width = .fixed(750)
+                column.cachedWidth = 750
+            }
+            defer { handler.cancelLanding() }
+
+            handler.activatePointerHoveredWindow(fixture.target, in: ws)
+            XCTAssertTrue(handler.hasPendingHoverLanding(for: fixture.target.token))
+
+            // Simulate settled frames where target now owns x in [250, 1000] and source moved to [-505, 245],
+            // while WindowServer still reports the lagging source window at x = 500.
+            sourceNode.renderedFrame = CGRect(x: -505, y: 0, width: 750, height: 800)
+            fixture.target.renderedFrame = CGRect(x: 250, y: 0, width: 750, height: 800)
+            let overlapPoint = CGPoint(x: 500, y: 300)
+            controller.currentMouseLocation = { overlapPoint }
+            mouse.pressedMouseButtonsProvider = { 0 }
+            mouse.topmostWindowIdProvider = { _ in source.windowId }
+            mouse.state.latestFocusFollowsMouseSample = .init(
+                location: overlapPoint, modifiersRawValue: 0, windowIdUnderPointer: source.windowId
+            )
+            mouse.state.deferredHoverWorkspace = ws
+            handler.scrollAnimationByDisplay.removeAll()
+
+            mouse.resumeHoverAfterScroll(in: ws)
+
+            XCTAssertEqual(controller.workspaceManager.niriViewportState(for: ws).selectedNodeId, fixture.target.id)
+            XCTAssertTrue(handler.hasPendingHoverLanding(for: fixture.target.token))
+            XCTAssertFalse(handler.hasScrollAnimation(for: ws))
+        }
+    }
+
+    func testAfterScrollReturnsToSourceWhenPointerIsInsideSettledSourceFrame() throws {
+        try withFixture(hyprVEnabled: true) { fixture in
+            let controller = fixture.controller
+            let ws = fixture.workspaceId
+            let mouse = controller.mouseEventHandler
+            let source = try XCTUnwrap(controller.workspaceManager.nativeManagedFocusToken)
+            let handler = controller.niriLayoutHandler
+            let engine = try XCTUnwrap(controller.niriEngine)
+            let sourceNode = try XCTUnwrap(engine.findNode(for: source, in: ws))
+            controller.settings.focus.followsMouseOnlyFullyVisible = false
+            controller.motionPolicy.animationsEnabled = true
+            controller.layoutRefreshController.displayLinkActivationForTests = { _ in true }
+            for column in engine.columns(in: ws) {
+                column.width = .fixed(750)
+                column.cachedWidth = 750
+            }
+            defer { handler.cancelLanding() }
+
+            handler.activatePointerHoveredWindow(fixture.target, in: ws)
+            XCTAssertTrue(handler.hasPendingHoverLanding(for: fixture.target.token))
+
+            sourceNode.renderedFrame = CGRect(x: -505, y: 0, width: 750, height: 800)
+            fixture.target.renderedFrame = CGRect(x: 250, y: 0, width: 750, height: 800)
+            let sourcePoint = CGPoint(x: 100, y: 300)
+            controller.currentMouseLocation = { sourcePoint }
+            mouse.pressedMouseButtonsProvider = { 0 }
+            mouse.topmostWindowIdProvider = { _ in source.windowId }
+            mouse.state.latestFocusFollowsMouseSample = .init(
+                location: sourcePoint, modifiersRawValue: 0, windowIdUnderPointer: source.windowId
+            )
+            mouse.state.deferredHoverWorkspace = ws
+            handler.scrollAnimationByDisplay.removeAll()
+
+            mouse.resumeHoverAfterScroll(in: ws)
+
+            XCTAssertEqual(controller.workspaceManager.niriViewportState(for: ws).selectedNodeId, sourceNode.id)
+            XCTAssertFalse(handler.hasPendingHoverLanding(for: fixture.target.token))
+        }
+    }
+
+    func testPostLandingMouseMoveIgnoresLaggingWindowOutsideSettledRenderedFrame() throws {
+        try withFixture(hyprVEnabled: true) { fixture in
+            let controller = fixture.controller
+            let ws = fixture.workspaceId
+            let mouse = controller.mouseEventHandler
+            let engine = try XCTUnwrap(controller.niriEngine)
+            let source = try XCTUnwrap(controller.workspaceManager.nativeManagedFocusToken)
+            let sourceNode = try XCTUnwrap(engine.findNode(for: source, in: ws))
+            controller.settings.focus.followsMouseOnlyFullyVisible = false
+            XCTAssertTrue(controller.workspaceManager.confirmManagedFocus(
+                fixture.target.token, in: ws, activateWorkspaceOnMonitor: false
+            ))
+            sourceNode.renderedFrame = CGRect(x: -505, y: 0, width: 750, height: 800)
+            fixture.target.renderedFrame = CGRect(x: 250, y: 0, width: 750, height: 800)
+
+            let overlapPoint = CGPoint(x: 500, y: 300)
+            mouse.dispatchMouseMoved(at: overlapPoint, windowIdUnderPointer: source.windowId)
+            defer { mouse.state.hoverSettleTask?.cancel() }
+
+            XCTAssertTrue(fixture.recorder.tokens.isEmpty)
+            XCTAssertEqual(mouse.latestFocusFollowsMouseToken(), fixture.target.token)
+        }
+    }
+
+    func testParkedLaggingTiledWindowFallsBackToSettledVisibleWindow() throws {
+        try withFixture(hyprVEnabled: true) { fixture in
+            let controller = fixture.controller
+            let ws = fixture.workspaceId
+            let mouse = controller.mouseEventHandler
+            let engine = try XCTUnwrap(controller.niriEngine)
+            let parkedToken = WindowToken(pid: 986_199, windowId: 986_299)
+            _ = WindowAdmissionTestSupport.track(parkedToken, in: ws, controller: controller)
+            let parkedNode = engine.addWindow(token: parkedToken, to: ws, afterSelection: fixture.target.id)
+            controller.settings.focus.followsMouseOnlyFullyVisible = false
+            controller.workspaceManager.setHiddenState(
+                HiddenState(proportionalPosition: .zero, referenceMonitorId: nil, reason: .layoutTransient(.right)),
+                for: parkedToken
+            )
+            engine.column(of: parkedNode)?.isParked = true
+            parkedNode.renderedFrame = CGRect(x: 999, y: 0, width: 750, height: 800)
+            fixture.target.renderedFrame = CGRect(x: 250, y: 0, width: 750, height: 800)
+
+            let point = CGPoint(x: 500, y: 300)
+            mouse.dispatchMouseMoved(at: point, windowIdUnderPointer: parkedToken.windowId)
+            defer { mouse.state.hoverSettleTask?.cancel() }
+
+            XCTAssertEqual(fixture.recorder.tokens, [fixture.target.token])
+            XCTAssertEqual(mouse.latestFocusFollowsMouseToken(), fixture.target.token)
+        }
+    }
 }

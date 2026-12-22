@@ -149,8 +149,12 @@ extension MouseEventHandler {
         state.latestFocusFollowsMouseSample = .init(
             location: point, modifiersRawValue: sample.modifiersRawValue, windowIdUnderPointer: windowId
         )
-        guard controller.intentLedger.activeManagedRequest?.token.windowId != windowId else { return }
-        handleFocusFollowsMouse(at: point, windowIdUnderPointer: windowId, afterScroll: afterScroll)
+        handleFocusFollowsMouse(
+            at: point,
+            windowIdUnderPointer: windowId,
+            afterScroll: afterScroll,
+            skipActiveManagedRequest: true
+        )
     }
 
     func workspaceIdForPointer(at location: CGPoint) -> WorkspaceDescriptor.ID? {
@@ -199,7 +203,12 @@ extension MouseEventHandler {
         controller?.ownedWindowRegistry.contains(point: location, excluding: SurfaceKind.gestureTransparent) == true
     }
 
-    private func handleFocusFollowsMouse(at location: CGPoint, windowIdUnderPointer: Int?, afterScroll: Bool = false) {
+    private func handleFocusFollowsMouse(
+        at location: CGPoint,
+        windowIdUnderPointer: Int?,
+        afterScroll: Bool = false,
+        skipActiveManagedRequest: Bool = false
+    ) {
         guard let controller else { return }
         guard !externalFocusBlocksFocusFollowsMouse,
               !hasPendingNativeFullscreenTransition(at: location),
@@ -214,9 +223,13 @@ extension MouseEventHandler {
         }
         guard let target = resolveFocusFollowsMouseTarget(
             at: location,
-            windowIdUnderPointer: windowIdUnderPointer
+            windowIdUnderPointer: windowIdUnderPointer,
+            afterScroll: afterScroll
         ) else { return }
         let token = focusFollowsMouseToken(for: target)
+        if skipActiveManagedRequest, controller.intentLedger.activeManagedRequest?.token == token {
+            return
+        }
 
         // Native focus is intentionally delayed. Moving back to the source
         // during the reveal can therefore require scrolling without a focus change.
@@ -258,12 +271,18 @@ extension MouseEventHandler {
 
     private func resolveFocusFollowsMouseTarget(
         at location: CGPoint,
-        windowIdUnderPointer: Int?
+        windowIdUnderPointer: Int?,
+        afterScroll: Bool = false
     ) -> FocusFollowsMouseTarget? {
         guard let controller else { return nil }
 
         if let windowIdUnderPointer, windowIdUnderPointer != 0 {
-            return routedFocusFollowsMouseTarget(windowIdUnderPointer, at: location, controller: controller)
+            return routedFocusFollowsMouseTarget(
+                windowIdUnderPointer,
+                at: location,
+                afterScroll: afterScroll,
+                controller: controller
+            )
         }
 
         guard let workspaceId = workspaceIdForPointer(at: location),
@@ -300,17 +319,42 @@ extension MouseEventHandler {
     }
 
     private func routedFocusFollowsMouseTarget(
-        _ windowIdUnderPointer: Int, at location: CGPoint, controller: WMController
+        _ windowIdUnderPointer: Int,
+        at location: CGPoint,
+        afterScroll: Bool,
+        controller: WMController
     ) -> FocusFollowsMouseTarget? {
         guard windowIdUnderPointer > 0,
               let entry = controller.workspaceManager.entry(
                   forWindowId: windowIdUnderPointer,
                   inVisibleWorkspaces: true
               ),
-              controller.isManagedWindowDisplayable(entry),
               let workspace = controller.workspaceManager.descriptor(for: entry.workspaceId)
         else {
             return nil
+        }
+
+        if !controller.isManagedWindowDisplayable(entry) {
+            guard !controller.settings.focus.followsMouseOnlyFullyVisible,
+                  entry.mode == .tiling,
+                  entry.hiddenState != nil,
+                  let engine = controller.niriEngine,
+                  engine.isHyprVEnabled() || afterScroll || controller.axManager.hasOutstandingFrameWrite(for: entry.token)
+            else {
+                return nil
+            }
+            switch controller.settings.workspaces.layoutType(for: workspace.name) {
+            case .niri,
+                 .defaultLayout:
+                return settledDisplayableNiriHoverTarget(
+                    at: location,
+                    in: entry.workspaceId,
+                    engine: engine,
+                    controller: controller
+                )
+            case .dwindle:
+                return nil
+            }
         }
 
         switch entry.mode {
@@ -321,16 +365,24 @@ extension MouseEventHandler {
             switch controller.settings.workspaces.layoutType(for: workspace.name) {
             case .niri,
                  .defaultLayout:
-                guard let window = controller.niriEngine?.findNode(
-                    for: entry.token,
-                    in: entry.workspaceId
-                ), controller.niriEngine?.isProjectedFocusableWindow(
-                    window,
-                    in: entry.workspaceId
-                ) == true else {
+                guard let engine = controller.niriEngine,
+                      let window = engine.findNode(
+                          for: entry.token,
+                          in: entry.workspaceId
+                      ), engine.isProjectedFocusableWindow(
+                          window,
+                          in: entry.workspaceId
+                      ) else {
                     return nil
                 }
-                return niriFocusFollowsMouseTarget(window, in: entry.workspaceId, at: location)
+                return routedNiriFocusFollowsMouseTarget(
+                    window,
+                    in: entry.workspaceId,
+                    at: location,
+                    afterScroll: afterScroll,
+                    engine: engine,
+                    controller: controller
+                )
 
             case .dwindle:
                 guard controller.dwindleEngine?.findNode(
@@ -342,6 +394,67 @@ extension MouseEventHandler {
                 return .dwindle(workspaceId: entry.workspaceId, token: entry.token)
             }
         }
+    }
+
+    private func routedNiriFocusFollowsMouseTarget(
+        _ window: NiriWindow,
+        in workspaceId: WorkspaceDescriptor.ID,
+        at location: CGPoint,
+        afterScroll: Bool,
+        engine: NiriLayoutEngine,
+        controller: WMController
+    ) -> FocusFollowsMouseTarget? {
+        if !controller.settings.focus.followsMouseOnlyFullyVisible,
+           engine.isHyprVEnabled() || afterScroll || controller.axManager.hasOutstandingFrameWrite(for: window.token)
+        {
+            let isParked = engine.column(of: window)?.isParked == true
+            let outsideRenderedFrame: Bool
+            if let renderedFrame = window.renderedFrame, !renderedFrame.isEmpty {
+                outsideRenderedFrame = !renderedFrame
+                    .insetBy(dx: -FrameTolerance.frameWrite, dy: -FrameTolerance.frameWrite)
+                    .contains(location)
+            } else {
+                outsideRenderedFrame = false
+            }
+            if isParked || outsideRenderedFrame {
+                // WindowServer hit-testing can lag behind Niri's settled layout while a slow
+                // client's AX frame write is still in flight. Resolve against Niri's settled
+                // displayable geometry so a lagging window cannot bounce focus back.
+                return settledDisplayableNiriHoverTarget(
+                    at: location,
+                    in: workspaceId,
+                    engine: engine,
+                    controller: controller
+                )
+            }
+        }
+        return niriFocusFollowsMouseTarget(window, in: workspaceId, at: location)
+    }
+
+    private func settledDisplayableNiriHoverTarget(
+        at location: CGPoint,
+        in workspaceId: WorkspaceDescriptor.ID,
+        engine: NiriLayoutEngine,
+        controller: WMController
+    ) -> FocusFollowsMouseTarget? {
+        var firstMatch: NiriWindow?
+        for projected in engine.projectedColumns(in: workspaceId) {
+            guard !projected.column.isParked else { continue }
+            for window in projected.windows where firstMatch == nil || window.isFullscreen {
+                guard engine.isProjectedFocusableWindow(window, in: workspaceId),
+                      controller.isManagedWindowDisplayable(window.token),
+                      let frame = window.renderedFrame ?? window.frame,
+                      !frame.isEmpty,
+                      frame.contains(location)
+                else { continue }
+                if window.isFullscreen {
+                    return niriFocusFollowsMouseTarget(window, in: workspaceId, at: location)
+                }
+                firstMatch = window
+            }
+        }
+        guard let firstMatch else { return nil }
+        return niriFocusFollowsMouseTarget(firstMatch, in: workspaceId, at: location)
     }
 
     private func niriFocusFollowsMouseTarget(
@@ -428,6 +541,7 @@ extension MouseEventHandler {
                 in: workspaceId
             )
         case let .dwindle(workspaceId, token):
+            controller.niriLayoutHandler.cancelLanding()
             controller.dwindleLayoutHandler.activateWindow(
                 token,
                 in: workspaceId,
@@ -435,6 +549,7 @@ extension MouseEventHandler {
                 layoutRefresh: false
             )
         case let .floating(token):
+            controller.niriLayoutHandler.cancelLanding()
             controller.focusWindow(token, origin: .focusFollowsMouse)
         }
     }
