@@ -7,6 +7,7 @@ void HyprVSetPanelHandler(HyprVBringPanel handler) { bringPanel = handler; }
 #import <Cocoa/Cocoa.h>
 #import <dlfcn.h>
 #import <math.h>
+#include <stdatomic.h>
 
 static NSString *dir;
 static NSString *path(NSString *file) { return [dir stringByAppendingPathComponent:file]; }
@@ -212,6 +213,8 @@ static inline BOOL hyprVLeftOptionOnly(CGEventFlags flags) {
            (flags & NX_DEVICELALTKEYMASK) != 0 &&
            (flags & NX_DEVICERALTKEYMASK) == 0;
 }
+static _Atomic bool hyprVSuppressScrollUntilLift;
+static _Atomic bool hyprVSuppressScrollMomentum;
 static void swipe(int n, float dx, float dy, BOOL opt) {
     BOOL vert = fabs(dy) > fabs(dx);
     [[NSString stringWithFormat:@"%d %@ %@", n, vert ? @"vertical" : @"horizontal",
@@ -235,6 +238,12 @@ static int fingers(void *dev, Touch *t, int n, double time, int f) {
     static float x, y;
     static BOOL fired, opt, moving;
     static float lastX, lastY;
+    if (n >= 3) {
+        atomic_store_explicit(&hyprVSuppressScrollUntilLift, true, memory_order_relaxed);
+        atomic_store_explicit(&hyprVSuppressScrollMomentum, true, memory_order_relaxed);
+    } else if (n == 0) {
+        atomic_store_explicit(&hyprVSuppressScrollUntilLift, false, memory_order_relaxed);
+    }
     if (moving && n != 3) {
         moving = NO;
         BOOL cancelled = n > 3;

@@ -52,15 +52,31 @@ void HyprVSlideFloat(void *element, double x, double y) {
 }
 static BOOL handleWorkspaceWheel(CGEventRef event, double now) {
     static double last;
+    int64_t continuous = CGEventGetIntegerValueField(event, kCGScrollWheelEventIsContinuous);
+    int64_t scrollPhase = CGEventGetIntegerValueField(event, kCGScrollWheelEventScrollPhase);
+    int64_t momentumPhase = CGEventGetIntegerValueField(event, kCGScrollWheelEventMomentumPhase);
+    // Trackpad scroll events never trigger workspace wheel shortcuts. Suppress
+    // them (and their lift/momentum tails) whenever a 3+ finger gesture owns
+    // the touch sequence so apps underneath do not scroll during swipes.
+    if (continuous || scrollPhase || momentumPhase) {
+        if (atomic_load_explicit(&hyprVSuppressScrollUntilLift, memory_order_relaxed)) {
+            atomic_store_explicit(&hyprVSuppressScrollMomentum, true, memory_order_relaxed);
+            return YES;
+        }
+        if (atomic_load_explicit(&hyprVSuppressScrollMomentum, memory_order_relaxed)) {
+            if (momentumPhase != 0)
+                return YES;
+            if (scrollPhase == kCGScrollPhaseEnded || scrollPhase == kCGScrollPhaseCancelled ||
+                scrollPhase == kCGScrollPhaseChanged)
+                return YES;
+            atomic_store_explicit(&hyprVSuppressScrollMomentum, false, memory_order_relaxed);
+            return NO;
+        }
+        return NO;
+    }
     CGEventFlags flags = CGEventGetFlags(event);
     if (!hyprVLeftOptionOnly(flags) ||
         (flags & (kCGEventFlagMaskCommand | kCGEventFlagMaskControl)))
-        return NO;
-    // The touch recognizer owns trackpad gestures. Scroll events may arrive
-    // before the third finger lands or after it lifts, including momentum.
-    if (CGEventGetIntegerValueField(event, kCGScrollWheelEventIsContinuous) ||
-        CGEventGetIntegerValueField(event, kCGScrollWheelEventScrollPhase) ||
-        CGEventGetIntegerValueField(event, kCGScrollWheelEventMomentumPhase))
         return NO;
     int dy = (int)CGEventGetIntegerValueField(event, kCGScrollWheelEventDeltaAxis1);
     if (!dy)

@@ -10,6 +10,7 @@ classifier = source[source.rindex("typedef struct {", 0, source.index("} Vec;"))
 harness = r"""
 #import <Cocoa/Cocoa.h>
 #include <assert.h>
+#include <stdatomic.h>
 static CGEventFlags optionFlags;
 static int actions, begins, commits, cancels;
 static double dx, dy;
@@ -66,16 +67,19 @@ int main(void) { @autoreleasepool {
             CGEventFlags mods = alt | (shift ? kCGEventFlagMaskShift : 0);
             CGEventFlags rightMods = rightAlt | (shift ? kCGEventFlagMaskShift : 0);
             start(2,YES);
+            assert(!scroll(mods,s,YES,kCGScrollPhaseBegan,0));
             assert(!scroll(mods,s,YES,0,0));
             sendContacts(3,0,0);
             sendContacts(3,.07*s,0);
-            assert(!scroll(mods,s,NO,kCGScrollPhaseChanged,0));
+            assert(scroll(mods,s,NO,kCGScrollPhaseChanged,0));
             sendContacts(3,.01*s,.11*s);
             sendContacts(2,0,0);
-            assert(!scroll(mods,s,YES,kCGScrollPhaseEnded,0));
+            assert(scroll(mods,s,YES,kCGScrollPhaseEnded,0));
             sendContacts(0,0,0);
             clockTime+=.4;
-            assert(!scroll(mods,s,NO,0,kCGMomentumScrollPhaseBegin));
+            assert(scroll(mods,s,NO,0,kCGMomentumScrollPhaseBegin));
+            assert(!scroll(0,s,YES,kCGScrollPhaseBegan,0));
+            assert(!scroll(0,s,YES,kCGScrollPhaseChanged,0));
             assert(begins==1 && commits==1 && !cancels && !actions);
             assert(!scroll(0,s,NO,0,0));
             assert(!scroll(rightMods,s,NO,0,0));
@@ -89,8 +93,15 @@ int main(void) { @autoreleasepool {
             clockTime+=.1;
             assert(scroll(mods,s,NO,0,0) && actions==1);
         }
-        start(3,NO); sendContacts(3,.11*s,0); sendContacts(3,.2*s,0);
+        start(3,NO);
+        assert(scroll(0,s,YES,kCGScrollPhaseChanged,0));
+        sendContacts(3,.11*s,0); sendContacts(3,.2*s,0);
         assert(actions==1 && [last isEqual:@"hub"]);
+        sendContacts(2,0,0);
+        assert(scroll(0,s,YES,kCGScrollPhaseChanged,0));
+        sendContacts(0,0,0);
+        assert(scroll(0,s,YES,0,kCGMomentumScrollPhaseContinue));
+        assert(!scroll(0,s,YES,kCGScrollPhaseBegan,0));
         start(3,NO); sendContacts(3,0,.11*s);
         assert(actions==1 && [last isEqual:@"term"]);
         start(3,YES); sendContacts(3,0,.11*s);
